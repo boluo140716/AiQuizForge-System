@@ -39,6 +39,11 @@ const routes = [
         component: () => import('@/views/WrongQuestions.vue'),
       },
       {
+        path: 'trash',
+        name: 'Trash',
+        component: () => import('@/views/Trash.vue'),
+      },
+      {
         path: 'quiz-history',
         name: 'QuizHistory',
         component: () => import('@/views/QuizHistory.vue'),

@@ -1,10 +1,24 @@
 from django.db import models
 from django.conf import settings
+from django.utils import timezone
+
+
+class SoftDeleteManager(models.Manager):
+    """默认管理器：自动过滤 is_deleted=True 的记录（回收站数据只能用 all_objects 查）。"""
+
+    def get_queryset(self):
+        return super().get_queryset().filter(is_deleted=False)
+
 
 class Notebook(models.Model):
     name = models.CharField(max_length=255, verbose_name="笔记本名称")
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="notebooks", verbose_name="用户")
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="创建时间")
+    is_deleted = models.BooleanField(default=False, db_index=True, verbose_name="是否已删除")
+    deleted_at = models.DateTimeField(null=True, blank=True, verbose_name="删除时间")
+
+    objects = SoftDeleteManager()   # 默认查询排除回收站数据
+    all_objects = models.Manager()  # 回收站、恢复与导出使用
 
     class Meta:
         db_table = "notebooks"
@@ -26,6 +40,11 @@ class Note(models.Model):
     tags = models.JSONField(default=list, blank=True, verbose_name="标签")
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="创建时间")
     updated_at = models.DateTimeField(auto_now=True, verbose_name="更新时间")
+    is_deleted = models.BooleanField(default=False, db_index=True, verbose_name="是否已删除")
+    deleted_at = models.DateTimeField(null=True, blank=True, verbose_name="删除时间")
+
+    objects = SoftDeleteManager()
+    all_objects = models.Manager()
 
     class Meta:
         db_table = "notes"
@@ -53,6 +72,7 @@ class Quiz(models.Model):
     idempotency_key = models.CharField(max_length=160, null=True, blank=True, verbose_name="幂等键")
     heartbeat_at = models.DateTimeField(null=True, blank=True, verbose_name="任务心跳时间")
     progress = models.JSONField(default=dict, blank=True, verbose_name="生成进度")
+    question_types = models.JSONField(default=list, blank=True, verbose_name="题型配置")
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="创建时间")
 
     class Meta:
@@ -72,10 +92,19 @@ class Quiz(models.Model):
 
 
 class Question(models.Model):
+    QUESTION_TYPE_CHOICES = (
+        ("single", "单选题"),
+        ("multiple", "多选题"),
+        ("true_false", "判断题"),
+    )
+
     stem = models.TextField(verbose_name="问题干")
     options = models.JSONField(verbose_name="选项")
     answer = models.CharField(max_length=10, verbose_name="答案")
     explanation = models.TextField(blank=True, null=True, verbose_name="解析")
+    question_type = models.CharField(
+        max_length=16, choices=QUESTION_TYPE_CHOICES, default="single", verbose_name="题型"
+    )
     quiz = models.ForeignKey(Quiz, on_delete=models.CASCADE, related_name="questions", verbose_name="所属测验")
     origin = models.ForeignKey('self', null=True, blank=True, on_delete=models.SET_NULL,
                                related_name='copies', verbose_name="原始题目")

@@ -4,8 +4,9 @@ from fastapi import FastAPI, Depends, HTTPException, Security, Request, APIRoute
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from decouple import config
-from schemas import QuizRequest, QuizResponse, QuestionItem, KPRequest, KPResponse, KPItem
-from llm import generate_quiz_questions, extract_knowledge_points
+from schemas import (QuizRequest, QuizResponse, QuestionItem, KPRequest, KPResponse, KPItem,
+                     AssignKPRequest, AssignKPResponse)
+from llm import generate_quiz_questions, extract_knowledge_points, assign_knowledge_points
 from redis_store import rate_limit_ok
 
 
@@ -109,10 +110,12 @@ async def generate_quiz(
     req: QuizRequest,
     token: str = Depends(verify_token)
 ):
-    logger.info(f"收到生成请求 → 内容长度: {len(req.content)} 字符, 题目数量: {req.count}")
+    logger.info(f"收到生成请求 → 内容长度: {len(req.content)} 字符, 题目数量: {req.count}, 题型: {req.question_types}")
 
     try:
-        questions_data = await generate_quiz_questions(req.content, req.count, req.knowledge_points)
+        questions_data = await generate_quiz_questions(
+            req.content, req.count, req.knowledge_points, req.question_types
+        )
     except Exception as e:
         logger.error(f"生成题目失败: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="AI 生成失败，请稍后重试")
@@ -135,6 +138,17 @@ async def extract_kp(
         logger.error(f"知识点抽取失败: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="知识点抽取失败，请稍后重试")
     return KPResponse(knowledge_points=[KPItem(**k) for k in kps])
+
+
+@router.post("/ai/assign-kp", response_model=AssignKPResponse)
+async def assign_kp(
+    req: AssignKPRequest,
+    token: str = Depends(verify_token)
+):
+    """批量补标：为已有题目补齐知识点名称（用于历史数据回填与生成兜底）。"""
+    logger.info(f"收到知识点补标请求 → {len(req.questions)} 道题，候选知识点 {len(req.knowledge_points)} 个")
+    labels = await assign_knowledge_points(req.questions, req.knowledge_points)
+    return AssignKPResponse(labels=labels)
 
 
 app.include_router(router)

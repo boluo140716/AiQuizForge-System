@@ -46,7 +46,10 @@
           class="question-card"
         >
           <div class="q-header">
-            <span class="q-num">第 {{ idx + 1 }} 题</span>
+            <div class="q-header-left">
+              <span class="q-num">第 {{ idx + 1 }} 题</span>
+              <el-tag type="info" size="small">{{ typeLabel(q.question_type) }}</el-tag>
+            </div>
             <el-tag
               v-if="lastAnswerFor(q.id)"
               :type="lastAnswerFor(q.id).is_right ? 'success' : 'danger'"
@@ -63,14 +66,14 @@
               v-for="(opt, oi) in q.options"
               :key="oi"
             :class="['q-option', {
-              correct: q.answer === optionLetters[oi],
-              wrong: lastAnswerFor(q.id)?.selected === optionLetters[oi] && !lastAnswerFor(q.id)?.is_right
+              correct: includesLetter(q.answer, optionLetters[oi]),
+              wrong: includesLetter(lastAnswerFor(q.id)?.selected, optionLetters[oi]) && !lastAnswerFor(q.id)?.is_right
             }]"
           >
             <div class="opt-badge">{{ optionLetters[oi] }}</div>
             <span class="opt-text">{{ opt }}</span>
-            <el-icon v-if="q.answer === optionLetters[oi]" class="opt-icon right"><CircleCheck /></el-icon>
-            <el-icon v-else-if="lastAnswerFor(q.id)?.selected === optionLetters[oi]" class="opt-icon wrong"><CircleClose /></el-icon>
+            <el-icon v-if="includesLetter(q.answer, optionLetters[oi])" class="opt-icon right"><CircleCheck /></el-icon>
+            <el-icon v-else-if="includesLetter(lastAnswerFor(q.id)?.selected, optionLetters[oi])" class="opt-icon wrong"><CircleClose /></el-icon>
             </div>
           </div>
 
@@ -143,6 +146,9 @@ const attempts = ref([])
 const showAttempts = ref(false)
 
 const optionLetters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('')
+const TYPE_LABELS = { single: '单选题', multiple: '多选题', true_false: '判断题' }
+const typeLabel = (t) => TYPE_LABELS[t] || '单选题'
+const includesLetter = (answer, letter) => !!answer && String(answer).toUpperCase().includes(letter)
 
 const statusType = computed(() => {
   if (!review.value) return 'info'
@@ -314,7 +320,14 @@ onMounted(fetchReview)
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 8px;
   margin-bottom: 16px;
+}
+
+.q-header-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .q-num {

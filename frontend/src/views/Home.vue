@@ -36,9 +36,22 @@
           />
         </el-menu-item>
       </el-menu>
-      <p v-if="validNotebooks.length === 0" style="color: #999; padding: 12px;">
+      <p v-if="validNotebooks.length === 0" class="rail-empty">
         暂无笔记本，请创建一个
       </p>
+      <p class="rail-label rail-label-spaced">学习</p>
+      <nav class="rail-nav">
+        <router-link
+          v-for="item in studyNavItems"
+          :key="item.to"
+          :to="item.to"
+          class="rail-nav-item"
+          :class="{ active: route.path === item.to }"
+        >
+          <el-icon><component :is="item.icon" /></el-icon>
+          <span>{{ item.label }}</span>
+        </router-link>
+      </nav>
     </aside>
 
     <!-- 主内容区 -->
@@ -62,17 +75,13 @@
                 <el-icon><User /></el-icon>
                 个人主页
               </el-dropdown-item>
-              <el-dropdown-item command="learning">
-                <el-icon><TrendCharts /></el-icon>
-                学习分析
+              <el-dropdown-item command="import">
+                <el-icon><UploadFilled /></el-icon>
+                导入 Markdown
               </el-dropdown-item>
-              <el-dropdown-item command="quizHistory">
-                <el-icon><List /></el-icon>
-                答题历史
-              </el-dropdown-item>
-              <el-dropdown-item command="wrong">
-                <el-icon><Warning /></el-icon>
-                错题本
+              <el-dropdown-item command="export">
+                <el-icon><Download /></el-icon>
+                导出题目 CSV
               </el-dropdown-item>
               <el-dropdown-item divided command="logout">
                 <el-icon><SwitchButton /></el-icon>
@@ -86,12 +95,29 @@
       <router-view />
     </main>
 
+    <!-- 导入 Markdown 的隐藏文件选择框 -->
+    <input
+      ref="importInput"
+      type="file"
+      accept=".md,.markdown,.txt"
+      multiple
+      class="hidden-input"
+      @change="handleImport"
+    />
+
     <!-- 新建笔记本对话框 -->
-    <el-dialog v-model="dialogVisible" title="新建笔记本">
-      <el-input v-model="newNotebookName" placeholder="请输入笔记本名称" />
+    <el-dialog v-model="dialogVisible" title="新建笔记本" width="420px" @closed="newNotebookName = ''">
+      <el-input
+        v-model="newNotebookName"
+        placeholder="请输入笔记本名称"
+        maxlength="60"
+        show-word-limit
+        clearable
+        @keyup.enter="handleAdd"
+      />
       <template #footer>
         <el-button @click="dialogVisible = false">取消</el-button>
-        <el-button type="primary" @click="handleAdd">确定</el-button>
+        <el-button type="primary" :loading="creating" @click="handleAdd">确定</el-button>
       </template>
     </el-dialog>
   </div>
@@ -101,9 +127,9 @@
 import { ref, computed, onMounted } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useNotebookStore } from '@/stores/notebook'
-import { Delete, User, ArrowDown, SwitchButton, List, Warning, TrendCharts } from '@element-plus/icons-vue'
+import { Delete, User, ArrowDown, SwitchButton, List, Warning, TrendCharts, UploadFilled, Download } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { getCurrentUser } from '@/api'
+import { getCurrentUser, importNotes, exportQuestions } from '@/api'
 import axios from 'axios'
 
 const store = useNotebookStore()
@@ -112,6 +138,7 @@ const route = useRoute()
 
 const dialogVisible = ref(false)
 const newNotebookName = ref('')
+const creating = ref(false)
 const userName = ref('用户')
 const userDisplayName = ref('')
 const userEmail = ref('')
@@ -126,6 +153,53 @@ const userInitial = computed(() => {
 const validNotebooks = computed(() =>
   store.notebooks.filter(n => n && n.id)
 )
+
+// 学习闭环的固定入口；导入/导出与自适应练习分别放在头像菜单和笔记列表工具栏
+const studyNavItems = [
+  { to: '/learning', label: '学习分析', icon: TrendCharts },
+  { to: '/wrong-questions', label: '错题本', icon: Warning },
+  { to: '/quiz-history', label: '答题历史', icon: List },
+  { to: '/trash', label: '回收站', icon: Delete },
+]
+
+const importInput = ref(null)
+const importing = ref(false)
+
+const triggerImport = () => importInput.value?.click()
+
+const handleImport = async (event) => {
+  const files = Array.from(event.target.files || [])
+  if (!files.length) return
+
+  importing.value = true
+  try {
+    const formData = new FormData()
+    files.forEach(file => formData.append('files', file))
+    if (store.currentNotebookId) formData.append('notebook_id', store.currentNotebookId)
+    const res = await importNotes(formData)
+    ElMessage.success(`已导入 ${res.data.created} 篇笔记`)
+    store.bumpNotesRevision()
+  } catch (err) {
+    ElMessage.error(err.response?.data?.detail || '导入失败')
+  } finally {
+    importing.value = false
+    event.target.value = ''
+  }
+}
+
+const handleExport = async () => {
+  try {
+    const res = await exportQuestions()
+    const url = URL.createObjectURL(new Blob([res.data]))
+    const link = document.createElement('a')
+    link.href = url
+    link.download = 'quizforge_questions.csv'
+    link.click()
+    URL.revokeObjectURL(url)
+  } catch (e) {
+    ElMessage.error('导出失败')
+  }
+}
 
 onMounted(async () => {
   await store.fetchNotebooks()
@@ -150,19 +224,42 @@ const showAddDialog = () => {
   dialogVisible.value = true
 }
 
+// 从后端校验错误里取出第一条可读提示（DRF 字段错误形如 {name: ["..."]}）
+const errorMessageOf = (e) => {
+  const data = e?.response?.data
+  if (!data) return '创建失败，请检查网络后重试'
+  if (typeof data === 'string') return data
+  if (data.detail) return data.detail
+  const first = Object.values(data)[0]
+  if (Array.isArray(first) && first.length) return String(first[0])
+  if (typeof first === 'string') return first
+  return '创建失败，请稍后重试'
+}
+
 const handleAdd = async () => {
-  if (!newNotebookName.value.trim()) {
+  const name = newNotebookName.value.trim()
+  if (!name) {
     ElMessage.warning('请输入笔记本名称')
     return
   }
+  if (creating.value) return
+  // 先做本地重名校验，省一次请求，也避免"点了没反应"的错觉
+  if (store.notebooks.some(n => n.name === name)) {
+    ElMessage.warning('你已经有同名笔记本了，请换一个名字')
+    return
+  }
+  creating.value = true
   try {
-    await store.addNotebook(newNotebookName.value.trim())
+    await store.addNotebook(name)
     dialogVisible.value = false
     await store.fetchNotebooks()
     ElMessage.success('笔记本已创建')
-    } catch (e) {
-      ElMessage.error('创建失败，请稍后重试')
-    }
+  } catch (e) {
+    // 显示后端的具体原因（如重名），而不是笼统的"稍后重试"
+    ElMessage.error(errorMessageOf(e))
+  } finally {
+    creating.value = false
+  }
 }
 
 const handleSelect = (id) => {
@@ -176,10 +273,20 @@ const handleSelect = (id) => {
 }
 
 const handleDelete = async (id) => {
+  const nb = store.notebooks.find(n => n.id === id)
   const wasCurrent = store.currentNotebookId === id || route.query.notebook === String(id)
   try {
+    await ElMessageBox.confirm(
+      `删除笔记本「${nb?.name || ''}」将把其中 ${nb?.note_count ?? 0} 篇笔记一并移入回收站，之后可以恢复。`,
+      '删除笔记本',
+      { confirmButtonText: '移入回收站', cancelButtonText: '取消', type: 'warning' }
+    )
+  } catch {
+    return
+  }
+  try {
     await store.removeNotebook(id)
-    ElMessage.success('笔记本已删除')
+    ElMessage.success('已移入回收站，可在「回收站」恢复')
     if (wasCurrent) {
       router.push('/notes')
     }
@@ -188,16 +295,14 @@ const handleDelete = async (id) => {
   }
 }
 
-// 用户菜单操作
+// 用户菜单操作（学习闭环入口已统一放在侧边栏）
 const handleCommand = async (cmd) => {
   if (cmd === 'profile') {
     router.push('/profile')
-  } else if (cmd === 'learning') {
-    router.push('/learning')
-  } else if (cmd === 'quizHistory') {
-    router.push('/quiz-history')
-  } else if (cmd === 'wrong') {
-    router.push('/wrong-questions')
+  } else if (cmd === 'import') {
+    triggerImport()
+  } else if (cmd === 'export') {
+    await handleExport()
   } else if (cmd === 'logout') {
     try {
       await ElMessageBox.confirm('确定要退出登录吗？', '退出登录', {
@@ -560,6 +665,46 @@ const handleCommand = async (cmd) => {
   margin: 14px 0 0;
   font-size: 12px;
   color: var(--qf-muted);
+}
+
+.rail-label-spaced {
+  margin-top: 24px;
+  padding-top: 16px;
+  border-top: 1px solid var(--qf-line);
+}
+
+.rail-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.rail-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 38px;
+  padding: 0 10px;
+  border-left: 2px solid transparent;
+  color: var(--qf-ink-soft);
+  font-size: 13px;
+  text-decoration: none;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.rail-nav-item:hover,
+.rail-nav-item.active {
+  background: var(--qf-primary-soft);
+  color: var(--qf-primary);
+}
+
+.rail-nav-item.active {
+  border-left-color: var(--qf-primary);
+  font-weight: 700;
+}
+
+.hidden-input {
+  display: none;
 }
 
 .main-content {

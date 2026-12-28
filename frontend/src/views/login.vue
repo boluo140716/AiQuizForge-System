@@ -71,15 +71,24 @@
 </template>
 
 <script setup>
-import { reactive, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { onMounted, reactive, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import axios from 'axios'
 import { ElMessage } from 'element-plus'
 import { User, Lock } from '@element-plus/icons-vue'
 
 const router = useRouter()
+const route = useRoute()
 const formRef = ref(null)
 const loading = ref(false)
+
+// 令牌过期被拦回登录页时，提示一次并清掉查询参数
+onMounted(() => {
+  if (route.query.expired) {
+    ElMessage.warning('登录已过期，请重新登录')
+    router.replace({ path: '/login' })
+  }
+})
 
 const form = reactive({
   username: '',

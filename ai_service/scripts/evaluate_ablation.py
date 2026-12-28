@@ -18,6 +18,9 @@
     groundedness     接地性（LLM judge，1-5 归一化到 0-1）
     distractor       干扰项质量（LLM judge）
     unambiguity      无歧义性（LLM judge）
+
+同时输出 e1_questions.csv（含完整选项/答案/解析）与 human_labels.csv
+（同题目明细 + 三个待填的人工标注列），供人工标注与一致性计算。
 """
 import argparse
 import csv
@@ -190,11 +193,18 @@ def main():
 
             for i, q in enumerate(kept):
                 s = score_by_index.get(i, {})
+                options = q.get("options") or []
+                options_text = " | ".join(
+                    f"{chr(65 + j)}. {opt}" for j, opt in enumerate(options)
+                )
                 question_rows.append({
                     "config": config,
                     "note_id": case["id"],
                     "index": i,
                     "stem": q.get("stem", ""),
+                    "options": options_text,
+                    "answer": q.get("answer", ""),
+                    "explanation": q.get("explanation", ""),
                     "kp": q.get("kp", ""),
                     "groundedness": normalize_score(s.get("groundedness")) if s else "",
                     "distractor": normalize_score(s.get("distractor")) if s else "",
@@ -228,6 +238,21 @@ def main():
         writer = csv.DictWriter(f, fieldnames=list(question_rows[0].keys()) if question_rows else ["config"])
         writer.writeheader()
         writer.writerows(question_rows)
+
+    # 人工标注表：与题目明细一一对应，三个标注列留空由标注者填写
+    label_fields = [
+        "config", "note_id", "index", "stem", "options", "answer", "explanation",
+        "groundedness_human", "distractor_human", "unambiguity_human",
+    ]
+    label_path = os.path.join(args.out, "human_labels.csv")
+    with open(label_path, "w", newline="", encoding="utf-8-sig") as f:
+        writer = csv.DictWriter(f, fieldnames=label_fields, extrasaction="ignore")
+        writer.writeheader()
+        for row in question_rows:
+            writer.writerow({**row,
+                             "groundedness_human": "",
+                             "distractor_human": "",
+                             "unambiguity_human": ""})
 
     def avg(rows, key):
         return sum(r[key] for r in rows) / len(rows) if rows else 0.0

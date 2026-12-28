@@ -57,10 +57,20 @@
               <el-icon v-else><MagicStick /></el-icon>
               {{ generating ? '生成中…' : '生成测验' }}
             </el-button>
-            <el-button type="success" :loading="generating" @click="handleAdaptivePractice" size="large">
-              自适应练习
-            </el-button>
           </div>
+
+          <el-card v-if="generating" class="quiz-progress" shadow="never">
+            <div class="progress-head">
+              <span class="progress-title">出题进行中</span>
+              <span class="progress-hint">{{ progressMessage || '已提交任务，等待处理…' }}</span>
+            </div>
+            <el-steps :active="progressActive" finish-status="success" align-center>
+              <el-step title="抽取知识点" description="解析笔记中的知识点" />
+              <el-step title="生成题目" description="分块并发调用大模型" />
+              <el-step title="保存题目" description="结构校验与质量门控" />
+              <el-step title="完成" description="即将进入答题" />
+            </el-steps>
+          </el-card>
 
           <div class="form-actions">
             <el-button type="primary" @click="handleSave" :loading="saving" size="large" class="save-btn">
@@ -74,8 +84,8 @@
       </el-card>
     </div>
 
-    <!-- 题目数量选择对话框 -->
-    <el-dialog v-model="showQuizCountDialog" title="生成测验" width="360px" @closed="onQuizCountDialogClosed">
+    <!-- 题目数量与题型选择对话框 -->
+    <el-dialog v-model="showQuizCountDialog" title="生成测验" width="420px" @closed="onQuizCountDialogClosed">
       <el-form label-position="top">
         <el-form-item label="题目数量">
           <el-slider
@@ -87,6 +97,13 @@
             :marks="{ 1: '1', 5: '5', 10: '10' }"
           />
         </el-form-item>
+        <el-form-item label="题型（可多选，按所选题型均衡出题）">
+          <el-checkbox-group v-model="quizTypesToGenerate" :min="1">
+            <el-checkbox value="single">单选题</el-checkbox>
+            <el-checkbox value="multiple">多选题</el-checkbox>
+            <el-checkbox value="true_false">判断题</el-checkbox>
+          </el-checkbox-group>
+        </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="showQuizCountDialog = false">取消</el-button>
@@ -97,10 +114,10 @@
 </template>
 
 <script setup>
-import { ref, reactive, onMounted, watch } from 'vue'
+import { ref, reactive, computed, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useNotebookStore } from '@/stores/notebook'
-import { createNote, getNoteDetail, updateNote, deleteNote, generateQuiz, getQuizStatus, generateAdaptiveQuiz } from '@/api'
+import { createNote, getNoteDetail, updateNote, deleteNote, generateQuiz, getQuizStatus } from '@/api'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ArrowLeft, MagicStick, Loading } from '@element-plus/icons-vue'
 import MarkdownEditor from '@/components/MarkdownEditor.vue'
@@ -124,6 +141,26 @@ const currentQuizId = ref(null)
 const contentLength = ref(0)
 const showQuizCountDialog = ref(false)
 const quizCountToGenerate = ref(5)
+const quizTypesToGenerate = ref(['single'])
+// 出题进度：阶段来自后端 SSE 推送（analyzing / generating / saving / done）
+const progressStage = ref('')
+const progressMessage = ref('')
+const STAGE_TEXT = {
+  analyzing: '正在抽取知识点',
+  generating: '正在生成题目（分块并发调用大模型）',
+  saving: '正在校验并保存题目',
+  done: '生成完成'
+}
+const STAGE_ACTIVE = { analyzing: 0, generating: 1, saving: 2, done: 4 }
+const progressActive = computed(() => {
+  const v = STAGE_ACTIVE[progressStage.value]
+  return v === undefined ? 0 : v
+})
+const applyProgress = (stage, message) => {
+  if (!stage) return
+  progressStage.value = stage
+  progressMessage.value = message || STAGE_TEXT[stage] || ''
+}
 let pendingQuizGeneration = false
 let idempotencyKey = ''          // 本次"生成测验"意图的唯一编号（幂等键）
 
@@ -172,6 +209,11 @@ onMounted(async () => {
   }
 
   updateContentLength()
+
+  // 从笔记列表的「生成测验」快捷入口进入时，直接弹出题量选择
+  if (isEdit && route.query.generate === '1') {
+    showQuizCountDialog.value = true
+  }
 })
 
 const handleSave = async () => {
@@ -224,21 +266,6 @@ const handleGenerateQuiz = async () => {
   showQuizCountDialog.value = false
 }
 
-const handleAdaptivePractice = async () => {
-  try {
-    generating.value = true
-    const res = await generateAdaptiveQuiz({
-      note_id: Number(route.params.id),
-      count: quizCountToGenerate.value,
-    })
-    router.push('/quiz/' + res.data.practice_quiz_id)
-  } catch (err) {
-    ElMessage.error(err.response?.data?.detail || '自适应练习生成失败')
-  } finally {
-    generating.value = false
-  }
-}
-
 const pollQuizProgress = (quizId) => {
   let pollCount = 0
   const MAX_POLL = 60
@@ -247,6 +274,8 @@ const pollQuizProgress = (quizId) => {
     try {
       const statusRes = await getQuizStatus(quizId)
       const quiz = statusRes.data
+      // 轮询兜底也驱动进度卡片（后端 progress 字段含 stage/message）
+      applyProgress(quiz.progress?.stage, quiz.progress?.message)
 
       if (quiz.status === 'completed') {
         ElMessage.success('测验生成完成！正在跳转...')
@@ -286,6 +315,8 @@ const watchQuizProgress = (quizId) => {
     finished = true
     try { if (es) es.close() } catch (e) { /* ignore */ }
     generating.value = false
+    progressStage.value = ''
+    progressMessage.value = ''
   }
 
   try {
@@ -300,12 +331,17 @@ const watchQuizProgress = (quizId) => {
     try { data = JSON.parse(event.data) } catch (e) { return }
     const stage = data.stage
     if (stage === 'done' || stage === 'completed') {
+      applyProgress('done')
+      progressMessage.value = '生成完成，正在跳转…'
       ElMessage.success('测验生成完成！正在跳转...')
       finish()
       router.push('/quiz/' + quizId).catch(err => ElMessage.error('跳转失败：' + (err.message || '路由错误')))
     } else if (stage === 'failed') {
       ElMessage.error('测验生成失败：' + (data.message || '未知错误'))
       finish()
+    } else {
+      // analyzing / generating / saving：驱动进度卡片
+      applyProgress(stage, data.message)
     }
   }
 
@@ -319,7 +355,10 @@ const watchQuizProgress = (quizId) => {
 const doGenerateQuiz = async () => {
   try{
     generating.value = true
-    const res = await generateQuiz(route.params.id, quizCountToGenerate.value, idempotencyKey)
+    applyProgress('analyzing', '已提交生成任务，等待 Worker 处理…')
+    const res = await generateQuiz(
+      route.params.id, quizCountToGenerate.value, idempotencyKey, quizTypesToGenerate.value
+    )
     currentQuizId.value = res.data.quiz_id
 
     ElMessage.success('测验生成中，请稍候...')
@@ -431,6 +470,34 @@ const doGenerateQuiz = async () => {
 
 .quiz-action {
   margin-bottom: 24px;
+}
+
+.quiz-progress {
+  margin-bottom: 24px;
+  border-radius: 16px;
+  border: 1px solid #e8f1ee;
+  background: #f7fbf9;
+}
+
+.quiz-progress :deep(.el-card__body) {
+  padding: 18px 20px 8px;
+}
+
+.progress-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.progress-title {
+  font-weight: 600;
+  color: #14584a;
+}
+
+.progress-hint {
+  font-size: 13px;
+  color: #6b7a76;
 }
 
 .quiz-action :deep(.el-button--warning) {

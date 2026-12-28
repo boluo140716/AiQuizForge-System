@@ -5,7 +5,8 @@ export const useNotebookStore = defineStore('notebook', {
   state: () => ({
     notebooks: [],
     currentNotebookId: null,
-    loading: false
+    loading: false,
+    notesRevision: 0
   }),
 
   actions: {
@@ -41,6 +42,10 @@ export const useNotebookStore = defineStore('notebook', {
 
     setCurrentNotebook(id) {
       this.currentNotebookId = id
+    },
+
+    bumpNotesRevision() {
+      this.notesRevision += 1
     }
   }
 })

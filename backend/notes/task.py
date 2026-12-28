@@ -117,6 +117,7 @@ def generate_quiz(self, quiz_id:int, trace_id:str=''):
         'content': note.content_plain,
         'count': quiz.question_count,
         'knowledge_points': kp_names,
+        'question_types': quiz.question_types or ['single'],
     }
     try:
         data = _call_ai_service_sync(ai_service_url, payload, headers)
@@ -172,6 +173,7 @@ def generate_quiz(self, quiz_id:int, trace_id:str=''):
             options=q_data['options'],
             answer=q_data.get('answer',''),
             explanation=q_data.get('explanation',''),
+            question_type=q_data.get('question_type') or 'single',
         )
         kp_name = (q_data.get('kp') or '').strip()
         kp = kp_map.get(kp_name)

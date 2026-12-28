@@ -33,16 +33,34 @@ const processQueue = (error, token = null) => {
   failedQueue = []
 }
 
+const isRefreshUrl = (url = '') => url.includes('/auth/token/refresh/')
+
+// 令牌彻底失效：清空本地令牌并回到登录页（带上过期标记，登录页提示一次）
+const redirectToLogin = () => {
+  localStorage.removeItem('access_token')
+  localStorage.removeItem('refresh_token')
+  delete axios.defaults.headers.common['Authorization']
+  if (router.currentRoute.value.path !== '/login') {
+    router.replace({ path: '/login', query: { expired: '1' } }).catch(() => {
+      window.location.href = '/login?expired=1'
+    })
+  }
+}
+
 axios.interceptors.response.use(
   response => response,
   async error => {
-    const originalRequest = error.config
+    const originalRequest = error.config || {}
+    const status = error.response?.status
 
-    if (error.response?.status === 401 && !originalRequest._retry) {
+    // 刷新令牌接口自身 401 时不能再进刷新流程，否则会排队等待自己而死锁
+    if (status === 401 && !isRefreshUrl(originalRequest.url) && !originalRequest._retry) {
       if (isRefreshing) {
+        // 已有刷新在途：排队，等新令牌后重放
         return new Promise((resolve, reject) => {
           failedQueue.push({ resolve, reject })
         }).then(token => {
+          originalRequest.headers = originalRequest.headers || {}
           originalRequest.headers.Authorization = `Bearer ${token}`
           return axios(originalRequest)
         })
@@ -54,9 +72,8 @@ axios.interceptors.response.use(
       const refreshToken = localStorage.getItem('refresh_token')
       if (!refreshToken) {
         isRefreshing = false
-        localStorage.removeItem('access_token')
-        localStorage.removeItem('refresh_token')
-        window.location.href = '/login'
+        processQueue(error, null)
+        redirectToLogin()
         return Promise.reject(error)
       }
 
@@ -70,14 +87,13 @@ axios.interceptors.response.use(
           localStorage.setItem('refresh_token', res.data.refresh)
         }
         axios.defaults.headers.common['Authorization'] = `Bearer ${newAccess}`
+        originalRequest.headers = originalRequest.headers || {}
         originalRequest.headers.Authorization = `Bearer ${newAccess}`
         processQueue(null, newAccess)
         return axios(originalRequest)
       } catch (refreshError) {
         processQueue(refreshError, null)
-        localStorage.removeItem('access_token')
-        localStorage.removeItem('refresh_token')
-        window.location.href = '/login'
+        redirectToLogin()
         return Promise.reject(refreshError)
       } finally {
         isRefreshing = false

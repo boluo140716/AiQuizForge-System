@@ -41,6 +41,10 @@ class AttemptTests(BaseAPITestCase):
         self.assertEqual(response.data['score'], 1)
         self.assertEqual(response.data['total'], 2)
         self.assertEqual(response.data['correct_rate'], 0.5)
+        # 答对与答错的题目都应返回解析，便于回看
+        details = {d['question_id']: d for d in response.data['answers_detail']}
+        self.assertEqual(details[self.q1.id]['explanation'], '数学基础')
+        self.assertEqual(details[self.q2.id]['explanation'], '也是基础')
         # 验证错题本
         from notes.models import WrongQuestion
         self.assertEqual(WrongQuestion.objects.filter(user=self.user).count(), 1)

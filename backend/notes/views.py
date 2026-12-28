@@ -1,9 +1,11 @@
 import csv
+import json
 import os
+import re
 import uuid
 from django.core.cache import cache
 from django.db import IntegrityError, transaction
-from django.http import HttpResponse
+from django.http import Http404, HttpResponse
 from django.utils import timezone
 from rest_framework import viewsets,permissions,filters,status
 from rest_framework.pagination import PageNumberPagination
@@ -15,12 +17,14 @@ from config.throttles import GenerateQuizRateThrottle
 from django_filters.rest_framework import DjangoFilterBackend
 from .models import (
     Note, Notebook, Quiz, Question, WrongQuestion, QuizAttempt,
-    UserKPMastery, QuestionKnowledgePoint, ReviewSchedule,
+    UserKPMastery, QuestionKnowledgePoint, ReviewSchedule, KnowledgePoint,
 )
-from django.db.models import Count
+from django.db.models import Count, Q
 from .mastery import update_mastery
 from .srs import update_review_schedule
 from .utils import md_to_plain_text
+from .grading import grade_answer
+from .variants import shuffle_question_options
 from .serializers import (NoteListSerializer,NotebookSerializer,NoteCreateUpdateSerializer,
                           NoteDetailSerializer,GenerateQuizSerializer,QuizListSerializer,QuizStatusSerializer,
                           QuestionSerializer,SubmitAnswerSerializer,QuizAttemptSerializer,WrongQuestionSerializer,QuestionWithAnswerSerializer)
@@ -42,6 +46,15 @@ class NotebookViewSet(viewsets.ModelViewSet):
     def perform_create(self, serializer):
         serializer.save(user=self.request.user)
 
+    def perform_destroy(self, instance):
+        """软删除：笔记本与其中笔记一起进回收站（保留可恢复）。"""
+        now = timezone.now()
+        Note.all_objects.filter(notebook=instance, is_deleted=False).update(
+            is_deleted=True, deleted_at=now)
+        instance.is_deleted = True
+        instance.deleted_at = now
+        instance.save(update_fields=["is_deleted", "deleted_at"])
+
 
 class NotePagination(PageNumberPagination):
     page_size = 10
@@ -51,13 +64,30 @@ class NotePagination(PageNumberPagination):
 class NoteViewSet(viewsets.ModelViewSet):
     permission_classes=[permissions.IsAuthenticated]
     pagination_class=NotePagination
-    filter_backends=[DjangoFilterBackend,filters.SearchFilter,filters.OrderingFilter]
+    # 检索改由 MySQL 全文索引承担（见 get_queryset），不再用 SearchFilter 的 LIKE
+    filter_backends=[DjangoFilterBackend, filters.OrderingFilter]
     filterset_fields=['notebook']  # 按照笔记本过滤
-    search_fields=['title','content_plain']  # 按照标题和内容搜索
     ordering_fields=['created_at','updated_at','title']
+    SEARCH_SQL = "MATCH(notes.title, notes.content_plain) AGAINST (%s IN BOOLEAN MODE)"
 
     def get_queryset(self):
-        return Note.objects.filter(user=self.request.user).select_related('notebook')  
+        qs = Note.objects.filter(user=self.request.user).select_related('notebook')
+        kw = (self.request.query_params.get('search') or '').strip()
+        if not kw:
+            return qs
+        # 全文检索：ngram 解析器按 2 字切分，中文无需分词器
+        matched = qs.extra(where=[self.SEARCH_SQL],
+                           params=[self._boolean_query(kw)])
+        if matched.exists():
+            return matched
+        # 兜底：单字等 ngram 命中不了的短查询退回模糊匹配
+        return qs.filter(Q(title__icontains=kw) | Q(content_plain__icontains=kw))
+
+    @staticmethod
+    def _boolean_query(kw: str) -> str:
+        """把关键词转成 BOOLEAN MODE 短语：多词之间要求全部出现。"""
+        tokens = [t for t in re.split(r'\s+', kw) if t]
+        return ' +'.join(f'"{t}"' for t in tokens)
     
     # 自定义序列化器，根据操作返回不同的序列化器
     def get_serializer_class(self):
@@ -71,6 +101,12 @@ class NoteViewSet(viewsets.ModelViewSet):
         # 自动绑定用户
         serializer.save(user=self.request.user)
 
+    def perform_destroy(self, instance):
+        """软删除：笔记进回收站，可在回收站恢复。"""
+        instance.is_deleted = True
+        instance.deleted_at = timezone.now()
+        instance.save(update_fields=["is_deleted", "deleted_at"])
+
 #测验视图
 class QuizViewSet(viewsets.GenericViewSet):
     serializer_class = QuizStatusSerializer  # 设置默认序列化器，避免错误
@@ -80,6 +116,8 @@ class QuizViewSet(viewsets.GenericViewSet):
         """获取用户的所有测验列表（含答题统计）"""
         quizzes = (
             Quiz.objects.filter(user=request.user)
+            # 笔记进回收站后，其测验不再出现在列表（练习卷无笔记，保留）
+            .filter(Q(note__isnull=True) | Q(note__is_deleted=False))
             .select_related('note')
             .prefetch_related('attempts')
             .order_by('-created_at')
@@ -88,6 +126,9 @@ class QuizViewSet(viewsets.GenericViewSet):
         data = []
         for q in quizzes:
             attempts = list(q.attempts.all())  # 已被 prefetch，不再逐条查库
+            # 未作答的临时练习卷不进入答题历史，避免反复「再练一组」冲淡正式测验记录
+            if q.note_id is None and not attempts:
+                continue
             q._attempt_count = len(attempts)
             q._best_score = max((a.score for a in attempts), default=0)
             q._last_attempt_at = attempts[0].completed_at if attempts else None
@@ -106,6 +147,7 @@ class QuizViewSet(viewsets.GenericViewSet):
         serializer = GenerateQuizSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         question_count = serializer.validated_data['question_count']
+        question_types = serializer.validated_data.get('question_types') or ['single']
         #检查笔记内容是否足够长
         if not note.content_plain or len(note.content_plain) < 50:
             return Response(
@@ -135,6 +177,7 @@ class QuizViewSet(viewsets.GenericViewSet):
                 note=note,
                 user=request.user,
                 question_count=question_count,
+                question_types=question_types,
                 status='processing',
                 idempotency_key=idem_key or None,
             )
@@ -280,12 +323,17 @@ class QuizViewSet(viewsets.GenericViewSet):
         )
         new_questions = []
         for q in selected:
+            # 练习卷打乱选项顺序，并同步重映射解析中的选项字母，削弱背答案
+            options, answer, explanation = shuffle_question_options(
+                q.options, q.answer, q.explanation, question_type=q.question_type
+            )
             new_q = Question.objects.create(
                 quiz=temp_quiz,
                 stem=q.stem,
-                options=q.options,
-                answer=q.answer,
-                explanation=q.explanation,
+                options=options,
+                answer=answer,
+                explanation=explanation,
+                question_type=q.question_type,
                 origin_id=q.origin_id or q.id,
             )
             for link in q.kp_links.all():
@@ -362,7 +410,7 @@ class QuizViewSet(viewsets.GenericViewSet):
             selected=answer_item['selected']
             question=question_map[qid]
             correct=question.answer
-            is_right=(selected.strip().upper()==correct.strip().upper())
+            is_right=grade_answer(question.question_type, correct, selected)
 
             # 更新该题涉及知识点的掌握度（BKT）
             for link in question.kp_links.all():
@@ -398,7 +446,8 @@ class QuizViewSet(viewsets.GenericViewSet):
                 'selected': selected,
                 'correct': correct,
                 'is_right': is_right,
-                'explanation': question.explanation if not is_right else None
+                'explanation': question.explanation,
+                'question_type': question.question_type
             })
         #创建答题记录
         correct_rate=score/total if total>0 else 0.0
@@ -457,7 +506,7 @@ class QuizViewSet(viewsets.GenericViewSet):
 
         return Response({
             'quiz_id': quiz.id,
-            'note_title': quiz.note.title,
+            'note_title': quiz.note.title if quiz.note_id else '自适应练习卷',
             'question_count': quiz.question_count,
             'questions': question_data,
             'last_attempt': attempt_data
@@ -547,6 +596,7 @@ class WrongQuestionViewSet(viewsets.GenericViewSet):
                 options=q.options,
                 answer=q.answer,
                 explanation=q.explanation,
+                question_type=q.question_type,
                 quiz=temp_quiz,
                 origin_id=q.origin_id or q.id,
             )
@@ -592,7 +642,7 @@ class MasteryView(APIView):
     def get(self, request):
         rows = (
             UserKPMastery.objects.filter(user=request.user)
-            .select_related('kp')
+            .select_related('kp', 'kp__notebook')
             .order_by('-p_mastery')
         )
         return Response({
@@ -603,6 +653,8 @@ class MasteryView(APIView):
                     'p_mastery': round(row.p_mastery, 4),
                     'attempts': row.attempts,
                     'correct': row.correct,
+                    'notebook_id': row.kp.notebook_id,
+                    'notebook_name': row.kp.notebook.name if row.kp.notebook_id else '',
                 }
                 for row in rows
             ]
@@ -692,6 +744,7 @@ class ReviewPracticeView(APIView):
                 options=q.options,
                 answer=q.answer,
                 explanation=q.explanation,
+                question_type=q.question_type,
                 origin_id=q.origin_id or q.id,
             )
             for link in q.kp_links.all():
@@ -760,12 +813,188 @@ class ExportQuestionsView(APIView):
         response['Content-Disposition'] = 'attachment; filename="quizforge_questions.csv"'
 
         writer = csv.writer(response)
-        writer.writerow(['题干', '选项A', '选项B', '选项C', '选项D', '答案', '解析', '知识点'])
+        writer.writerow(['题型', '题干', '选项A', '选项B', '选项C', '选项D', '答案', '解析', '知识点'])
         for q in questions:
             options = list(q.options or []) + ['', '', '', '']
             kps = '、'.join(link.kp.name for link in q.kp_links.all())
             writer.writerow([
-                q.stem, options[0], options[1], options[2], options[3],
+                q.get_question_type_display(), q.stem,
+                options[0], options[1], options[2], options[3],
                 q.answer, q.explanation or '', kps,
             ])
+        return response
+
+
+# ===== 回收站 =====
+
+class TrashView(APIView):
+    """GET /api/v1/trash/ —— 回收站内容（笔记本与笔记）。"""
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        notebooks = (Notebook.all_objects
+                     .filter(user=request.user, is_deleted=True)
+                     .order_by('-deleted_at'))
+        notes = (Note.all_objects
+                 .filter(user=request.user, is_deleted=True)
+                 .select_related('notebook')
+                 .order_by('-deleted_at'))
+        return Response({
+            'notebooks': [{
+                'id': nb.id,
+                'name': nb.name,
+                'note_count': Note.all_objects.filter(notebook=nb, is_deleted=True).count(),
+                'deleted_at': nb.deleted_at,
+            } for nb in notebooks],
+            'notes': [{
+                'id': n.id,
+                'title': n.title,
+                'notebook_id': n.notebook_id,
+                'notebook_name': n.notebook.name if n.notebook_id else '',
+                'deleted_at': n.deleted_at,
+            } for n in notes],
+        })
+
+
+class TrashItemView(APIView):
+    """POST /api/v1/trash/{kind}/{pk}/ 恢复；DELETE 彻底删除。
+
+    kind 取 notebooks 或 notes；恢复按用户隔离校验。
+    """
+    permission_classes = [permissions.IsAuthenticated]
+    MODELS = {'notebooks': Notebook, 'notes': Note}
+
+    def _get(self, request, kind, pk):
+        model = self.MODELS.get(kind)
+        if model is None:
+            raise Http404('无效的回收站类型')
+        obj = model.all_objects.filter(pk=pk, user=request.user, is_deleted=True).first()
+        if obj is None:
+            raise Http404('回收站中没有该记录')
+        return obj
+
+    def post(self, request, kind, pk):
+        obj = self._get(request, kind, pk)
+        if kind == 'notebooks':
+            # 与该笔记本同批删除的笔记一并恢复（按删除时间戳匹配）
+            Note.all_objects.filter(
+                notebook=obj, is_deleted=True, deleted_at=obj.deleted_at
+            ).update(is_deleted=False, deleted_at=None)
+        obj.is_deleted = False
+        obj.deleted_at = None
+        obj.save(update_fields=['is_deleted', 'deleted_at'])
+        return Response({'detail': '已恢复'})
+
+    def delete(self, request, kind, pk):
+        obj = self._get(request, kind, pk)
+        obj.delete()  # 彻底删除：级联清理其笔记/测验/题目/答题等
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+# ===== 全量学习数据导出 =====
+
+class ExportLearningDataView(APIView):
+    """GET /api/v1/learning/export/ —— 导出当前用户全部学习数据（JSON 下载）。"""
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        user = request.user
+        notebooks = Notebook.objects.filter(user=user)
+        notes = Note.objects.filter(user=user).select_related('notebook')
+        quizzes = (Quiz.objects.filter(user=user)
+                   .filter(Q(note__isnull=True) | Q(note__is_deleted=False))
+                   .select_related('note'))
+        questions = (Question.objects.filter(quiz__in=quizzes)
+                     .prefetch_related('kp_links__kp'))
+        attempts = QuizAttempt.objects.filter(user=user)
+        wrongs = WrongQuestion.objects.filter(user=user).select_related('question')
+        mastery = UserKPMastery.objects.filter(user=user).select_related('kp')
+        reviews = ReviewSchedule.objects.filter(user=user)
+        kps = KnowledgePoint.objects.filter(user=user).select_related('notebook')
+
+        payload = {
+            'export_version': 1,
+            'exported_at': timezone.now().isoformat(),
+            'user': {'username': user.username, 'email': user.email},
+            'notebooks': [
+                {'name': nb.name, 'created_at': nb.created_at}
+                for nb in notebooks
+            ],
+            'notes': [
+                {
+                    'title': n.title,
+                    'notebook': n.notebook.name if n.notebook_id else '',
+                    'content_md': n.content_md,
+                    'tags': n.tags,
+                    'created_at': n.created_at,
+                    'updated_at': n.updated_at,
+                } for n in notes
+            ],
+            'knowledge_points': [
+                {
+                    'name': kp.name,
+                    'notebook': kp.notebook.name if kp.notebook_id else '',
+                    'description': kp.description,
+                } for kp in kps
+            ],
+            'quizzes': [
+                {
+                    'id': q.id,
+                    'note': q.note.title if q.note_id else '',
+                    'status': q.status,
+                    'question_count': q.question_count,
+                    'created_at': q.created_at,
+                } for q in quizzes
+            ],
+            'questions': [
+                {
+                    'id': q.id,
+                    'quiz_id': q.quiz_id,
+                    'stem': q.stem,
+                    'options': q.options,
+                    'answer': q.answer,
+                    'explanation': q.explanation,
+                    'question_type': q.question_type,
+                    'knowledge_points': [link.kp.name for link in q.kp_links.all()],
+                } for q in questions
+            ],
+            'attempts': [
+                {
+                    'quiz_id': a.quiz_id,
+                    'score': a.score,
+                    'total': a.total,
+                    'correct_rate': a.correct_rate,
+                    'answers_detail': a.answers_detail,
+                    'completed_at': a.completed_at,
+                } for a in attempts
+            ],
+            'wrong_questions': [
+                {
+                    'question_id': w.question_id,
+                    'stem': w.question.stem,
+                } for w in wrongs
+            ],
+            'mastery': [
+                {
+                    'kp': m.kp.name,
+                    'p_mastery': round(m.p_mastery, 4),
+                    'attempts': m.attempts,
+                    'correct': m.correct,
+                } for m in mastery
+            ],
+            'review_schedule': [
+                {
+                    'question_id': r.question_id,
+                    'interval_days': r.interval_days,
+                    'ease_factor': round(r.ease_factor, 3),
+                    'repetitions': r.repetitions,
+                    'lapses': r.lapses,
+                    'due_at': r.due_at,
+                } for r in reviews
+            ],
+        }
+        body = json.dumps(payload, ensure_ascii=False, indent=2, default=str)
+        response = HttpResponse(body, content_type='application/json; charset=utf-8')
+        filename = f"quizforge-learning-export-{timezone.now():%Y%m%d-%H%M}.json"
+        response['Content-Disposition'] = f'attachment; filename="{filename}"'
         return response

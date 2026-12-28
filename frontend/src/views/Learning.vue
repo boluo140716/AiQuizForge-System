@@ -1,8 +1,11 @@
 <template>
   <div class="learning-page">
-    <div class="learning-head">
-      <p class="qf-eyebrow">分析 / 学习分析</p>
-      <h2 class="qf-title">学习分析</h2>
+    <div class="learning-head learning-head-row">
+      <div>
+        <p class="qf-eyebrow">分析 / 学习分析</p>
+        <h2 class="qf-title">学习分析</h2>
+      </div>
+      <el-button :loading="exporting" @click="handleExport">导出学习数据</el-button>
     </div>
 
     <el-card class="review-card">
@@ -31,8 +34,51 @@
       <el-row :gutter="20">
         <el-col :xs="24" :md="12">
           <el-card class="chart-card">
-            <template #header><span>知识点掌握度</span></template>
-            <div ref="radarRef" class="chart"></div>
+            <template #header>
+              <div class="chart-header">
+                <span>知识点掌握度</span>
+                <div class="chart-tools">
+                  <el-select
+                    v-model="notebookFilter"
+                    size="small"
+                    placeholder="全部笔记本"
+                    clearable
+                    class="notebook-select"
+                    @change="onFilterChange"
+                  >
+                    <el-option
+                      v-for="nb in notebookOptions"
+                      :key="nb.id"
+                      :label="nb.name"
+                      :value="nb.id"
+                    />
+                  </el-select>
+                  <el-radio-group v-model="masteryView" size="small" @change="onViewChange">
+                    <el-radio-button value="radar">雷达</el-radio-button>
+                    <el-radio-button value="bar">排行</el-radio-button>
+                  </el-radio-group>
+                </div>
+              </div>
+            </template>
+            <div class="chart-meta">
+              共 {{ filteredMastery.length }} 个知识点
+              <template v-if="masteryView === 'radar' && filteredMastery.length > radarLimit">
+                ，雷达图展示最薄弱的 {{ radarLimit }} 个；完整排序请切换到「排行」
+              </template>
+              <template v-else-if="masteryView === 'bar'">
+                ，按掌握度升序、可上下滚动
+                <template v-if="filteredMastery.length > barLimit">（仅显示前 {{ barLimit }} 个）</template>
+              </template>
+            </div>
+            <div v-show="masteryView === 'radar'" ref="radarRef" class="chart"></div>
+            <div v-show="masteryView === 'bar'" class="bar-scroll">
+              <div ref="barRef" class="chart" :style="{ height: barHeight + 'px' }"></div>
+            </div>
+            <el-empty
+              v-if="filteredMastery.length === 0"
+              description="该范围内暂无掌握度数据"
+              :image-size="70"
+            />
           </el-card>
         </el-col>
         <el-col :xs="24" :md="12">
@@ -76,7 +122,7 @@ import * as echarts from 'echarts'
 import { ElMessage } from 'element-plus'
 import {
   getMastery, getLearningCurve, generateAdaptiveQuiz,
-  getReviewDue, startReviewPractice,
+  getReviewDue, startReviewPractice, exportLearningData,
 } from '@/api'
 
 const router = useRouter()
@@ -85,26 +131,67 @@ const curve = ref([])
 const loading = ref(true)
 const starting = ref(false)
 const reviewing = ref(false)
+const exporting = ref(false)
 const dueCount = ref(0)
 const radarRef = ref(null)
 const lineRef = ref(null)
+const barRef = ref(null)
 let radarChart = null
 let lineChart = null
+let barChart = null
+
+// 知识点可能几十上百个：雷达最多 8 维，其余用排行图与下表承载
+const radarLimit = 8
+const barLimit = 100
+const rowHeight = 30
+const masteryView = ref('radar')
+const notebookFilter = ref('')
+
+const barRows = computed(() =>
+  [...filteredMastery.value]
+    .sort((a, b) => a.p_mastery - b.p_mastery)
+    .slice(0, barLimit)
+)
+// 每行 30px 撑高图表，外层容器固定高度负责滚动
+const barHeight = computed(() => Math.max(300, barRows.value.length * rowHeight + 24))
+
+const notebookOptions = computed(() => {
+  const map = new Map()
+  mastery.value.forEach(m => {
+    if (m.notebook_id) map.set(m.notebook_id, m.notebook_name || `笔记本 ${m.notebook_id}`)
+  })
+  return [...map.entries()].map(([id, name]) => ({ id, name }))
+})
+
+const filteredMastery = computed(() =>
+  notebookFilter.value
+    ? mastery.value.filter(m => m.notebook_id === notebookFilter.value)
+    : mastery.value
+)
+
+const radarKps = computed(() =>
+  [...filteredMastery.value].sort((a, b) => a.p_mastery - b.p_mastery).slice(0, radarLimit)
+)
 
 const weakKps = computed(() =>
-  mastery.value
+  filteredMastery.value
     .filter(m => m.p_mastery < 0.5)
     .sort((a, b) => a.p_mastery - b.p_mastery)
 )
 
 const renderRadar = () => {
-  if (!radarRef.value || mastery.value.length === 0) return
+  if (!radarRef.value || radarKps.value.length === 0) return
   if (!radarChart) radarChart = echarts.init(radarRef.value)
+  const rows = radarKps.value
   radarChart.setOption({
     color: ['#1F5C4A'],
-    tooltip: {},
+    tooltip: {
+      formatter: () => rows
+        .map(m => `${m.kp_name}：${Math.round(m.p_mastery * 100)}%（作答 ${m.attempts} 次）`)
+        .join('<br/>'),
+    },
     radar: {
-      indicator: mastery.value.map(m => ({ name: m.kp_name, max: 1 })),
+      indicator: rows.map(m => ({ name: m.kp_name, max: 1 })),
       radius: '62%',
       splitNumber: 4,
       axisName: { color: '#6E7A73', fontSize: 11 },
@@ -115,15 +202,70 @@ const renderRadar = () => {
     series: [{
       type: 'radar',
       data: [{
-        value: mastery.value.map(m => Number(m.p_mastery.toFixed(3))),
+        value: rows.map(m => Number(m.p_mastery.toFixed(3))),
         name: '掌握度',
         areaStyle: { color: 'rgba(31,92,74,0.16)' },
         lineStyle: { width: 2, color: '#1F5C4A' },
         itemStyle: { color: '#1F5C4A' },
       }],
     }],
-  })
+  }, true)
 }
+
+const renderBar = () => {
+  if (!barRef.value) return
+  if (!barChart) barChart = echarts.init(barRef.value)
+  const rows = barRows.value
+  barChart.setOption({
+    color: ['#1F5C4A'],
+    tooltip: {
+      trigger: 'axis',
+      axisPointer: { type: 'shadow' },
+      formatter: params => {
+        const r = rows[params[0].dataIndex]
+        return `${r.kp_name}<br/>掌握度 ${Math.round(r.p_mastery * 100)}%`
+          + `<br/>作答 ${r.attempts} 次 / 答对 ${r.correct} 次`
+      },
+    },
+    grid: { left: 128, right: 52, top: 8, bottom: 24 },
+    xAxis: {
+      type: 'value', min: 0, max: 100,
+      axisLabel: { formatter: '{value}%', color: '#6E7A73' },
+      splitLine: { lineStyle: { color: '#E2E8E3' } },
+    },
+    yAxis: {
+      type: 'category',
+      inverse: true,
+      data: rows.map(r => (r.kp_name.length > 11 ? r.kp_name.slice(0, 11) + '…' : r.kp_name)),
+      axisLabel: { color: '#6E7A73', fontSize: 11 },
+      axisLine: { lineStyle: { color: '#D5DDD6' } },
+    },
+    series: [{
+      type: 'bar',
+      data: rows.map(r => Math.round(r.p_mastery * 100)),
+      barMaxWidth: 14,
+      itemStyle: { color: '#1F5C4A', borderRadius: [0, 2, 2, 0] },
+      label: { show: true, position: 'right', formatter: '{c}%', color: '#6E7A73', fontSize: 11 },
+    }],
+  }, true)
+  barChart.resize()
+}
+
+// 只渲染当前可见视图：隐藏容器上初始化 echarts 会拿到 0 宽高
+const renderActive = () => {
+  if (masteryView.value === 'radar') {
+    barChart?.dispose()
+    barChart = null
+    renderRadar()
+  } else {
+    radarChart?.dispose()
+    radarChart = null
+    renderBar()
+  }
+}
+
+const onViewChange = () => nextTick(renderActive)
+const onFilterChange = () => nextTick(renderActive)
 
 const renderLine = () => {
   if (!lineRef.value) return
@@ -171,7 +313,7 @@ const load = async () => {
     curve.value = c.data.curve || []
     dueCount.value = d.data.due_count || 0
     await nextTick()
-    renderRadar()
+    renderActive()
     renderLine()
   } catch (e) {
     ElMessage.error('加载学习数据失败')
@@ -192,8 +334,28 @@ const startAdaptive = async () => {
   }
 }
 
-const startReview = async () => {
-  reviewing.value = true
+const handleExport = async () => {
+  exporting.value = true
+  try {
+    const res = await exportLearningData()
+    const blob = new Blob([res.data], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `quizforge-learning-${new Date().toISOString().slice(0, 10)}.json`
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    URL.revokeObjectURL(url)
+    ElMessage.success('学习数据已开始下载')
+  } catch (e) {
+    ElMessage.error('导出失败，请稍后重试')
+  } finally {
+    exporting.value = false
+  }
+}
+
+const startReview = async () => {  reviewing.value = true
   try {
     const res = await startReviewPractice(10)
     router.push('/quiz/' + res.data.practice_quiz_id)
@@ -206,6 +368,7 @@ const startReview = async () => {
 
 const handleResize = () => {
   radarChart?.resize()
+  barChart?.resize()
   lineChart?.resize()
 }
 
@@ -217,6 +380,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener('resize', handleResize)
   radarChart?.dispose()
+  barChart?.dispose()
   lineChart?.dispose()
 })
 </script>
@@ -230,6 +394,41 @@ onBeforeUnmount(() => {
 }
 .chart-card {
   margin-bottom: 20px;
+}
+.chart-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.chart-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.notebook-select {
+  width: 132px;
+}
+.chart-meta {
+  font-size: 12px;
+  color: #8a938d;
+  margin: 0 0 4px;
+}
+.bar-scroll {
+  max-height: 360px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-right: 4px;
+}
+.bar-scroll::-webkit-scrollbar {
+  width: 8px;
+}
+.bar-scroll::-webkit-scrollbar-thumb {
+  background: #d5ddd6;
+  border-radius: 4px;
+}
+.bar-scroll::-webkit-scrollbar-track {
+  background: transparent;
 }
 .chart {
   width: 100%;
@@ -269,6 +468,13 @@ onBeforeUnmount(() => {
 
 .learning-head {
   margin-bottom: 24px;
+}
+
+.learning-head-row {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
 }
 
 .chart-card,

@@ -6,12 +6,12 @@
 
 **把 Markdown 笔记变成自适应测验，并真正记住它们。**
 
-语义分块 · 题目质量门控 · BKT 掌握度 · SM-2 间隔复习 · 可私有化部署
+结构感知分块 · 题目质量门控 · BKT 掌握度 · SM-2 间隔复习 · 可私有化部署
 
 [![Python](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)](https://github.com/boluo140716/AiQuizForge-System)
 [![Django](https://img.shields.io/badge/Django-5.2-092E20?logo=django&logoColor=white)](https://github.com/boluo140716/AiQuizForge-System)
 [![Vue](https://img.shields.io/badge/Vue-3-4FC08D?logo=vue.js&logoColor=white)](https://github.com/boluo140716/AiQuizForge-System)
-[![FastAPI](https://img.shields.io/badge/FastAPI-0.115-009688?logo=fastapi&logoColor=white)](https://github.com/boluo140716/AiQuizForge-System)
+[![FastAPI](https://img.shields.io/badge/FastAPI-0.136-009688?logo=fastapi&logoColor=white)](https://github.com/boluo140716/AiQuizForge-System)
 [![MySQL](https://img.shields.io/badge/MySQL-8.0-4479A1?logo=mysql&logoColor=white)](https://github.com/boluo140716/AiQuizForge-System)
 [![Redis](https://img.shields.io/badge/Redis-7-DC382D?logo=redis&logoColor=white)](https://github.com/boluo140716/AiQuizForge-System)
 [![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)](https://github.com/boluo140716/AiQuizForge-System)
@@ -28,7 +28,7 @@
 大多数 AI 出题工具停在“生成题目”。AiQuizForge 把学习闭环补全：
 
 1. **写**：用 Markdown 记录笔记。
-2. **出题**：语义分块 + 题目质量门控，生成选择题。
+2. **出题**：结构感知分块 + 题目质量门控，生成单选、多选与判断题。
 3. **答题**：答完后用 BKT 更新每个知识点的掌握度。
 4. **练习**：按最近发展区（ZPD）自适应选题。
 5. **复习**：用 SM-2 在遗忘前安排复习。
@@ -47,23 +47,32 @@
 |:---:|:---:|
 | ![Markdown 编辑器](assets/screenshots/editor.png) | ![个人主页](assets/screenshots/profile.png) |
 
+| 出题进度 | 掌握度排行 |
+|:---:|:---:|
+| ![出题进度](assets/screenshots/generating.png) | ![掌握度排行](assets/screenshots/mastery-rank.png) |
+
+| 到期复习 | 回收站 |
+|:---:|:---:|
+| ![到期复习](assets/screenshots/review-due.png) | ![回收站](assets/screenshots/trash.png) |
+
 ## 功能
 
 ### 学习闭环
 - **Markdown 笔记**：单栏编辑器，支持编辑/预览切换与字数统计。
-- **长笔记出题**：语义分块 + 并发 Map-Reduce，一次生成 1–10 道单选题。
-- **题目质量门控**：结构校验、重复选项、万能选项、相似选项、题干等于选项、相似度去重。
+- **长笔记出题**：基于标题与句子边界的结构感知分块，AI 服务内按块并发调用模型，一次生成 1–10 道单选、多选与判断题（可选题型，按轮询分配）。
+- **题目质量门控**：按题型校验选项数与答案集合，配合结构校验、重复选项、万能选项、相似选项、题干等于选项、相似度去重；多选采用严格全对判分，与 BKT 二元观测保持一致。
 - **知识点与 BKT**：自动抽取知识点、题目打标签、按知识点维护掌握度。
 - **自适应练习**：ZPD 选题 + 覆盖奖励，支持跨笔记、跨笔记本组卷。
-- **SM-2 复习**：到期队列、复习卷、复习排程。
-- **学习分析**：知识点雷达图、正确率曲线、薄弱点表、针对练习。
+- **SM-2 复习**：到期队列、复习卷、复习排程；复习间隔随知识点掌握度动态修正。
+- **学习分析**：知识点雷达图、掌握度排行、正确率曲线、薄弱点表、针对练习。
+- **数据保护**：笔记与笔记本软删除、回收站整批恢复与彻底删除；全量学习数据 JSON 导出。
 - **互操作**：导入 Markdown/TXT，导出题目 CSV。
 
 ### 工程能力
 - **可靠的异步生成**：Celery + Redis、幂等键、指数退避 + 抖动、失败任务 DLQ（`failed_task`）、僵死任务看门狗、SSE 实时进度。
-- **共享状态**：Redis 缓存与限流，多 API 副本下保持一致。
+- **共享状态**：Redis 缓存与限流，共享状态不依赖单机内存。
 - **可观测性**：`/health/`、Prometheus `/metrics/`，可选 Prometheus + Grafana。
-- **测试**：39 个 Django 测试、AI 侧分块/质量测试、查询数回归测试。
+- **测试**：59 个 Django 测试、AI 侧分块/质量/题型测试、查询数回归测试；机制级故障注入 3 项通过。
 
 ## 系统架构
 
@@ -82,7 +91,7 @@ flowchart LR
 | 前端 | Vue 3.5、Vite、Element Plus、Pinia、ECharts |
 | 后端 | Django 5.2、DRF、SimpleJWT、Celery、Redis |
 | 数据库 | MySQL 8.0 |
-| AI 服务 | FastAPI、OpenAI SDK、语义分块 + 质量门控 |
+| AI 服务 | FastAPI 0.136、Pydantic 2.13、OpenAI SDK、结构感知分块 + 质量门控 |
 | 基础设施 | Docker Compose、Nginx、Prometheus、Grafana |
 
 ## 快速开始

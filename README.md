@@ -6,12 +6,12 @@
 
 **Turn Markdown notes into adaptive quizzes — and actually remember them.**
 
-Semantic chunking · question quality gates · BKT mastery · SM-2 spaced review · self-hosted
+Structure-aware chunking · question quality gates · BKT mastery · SM-2 spaced review · self-hosted
 
 [![Python](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)](https://github.com/boluo140716/AiQuizForge-System)
 [![Django](https://img.shields.io/badge/Django-5.2-092E20?logo=django&logoColor=white)](https://github.com/boluo140716/AiQuizForge-System)
 [![Vue](https://img.shields.io/badge/Vue-3-4FC08D?logo=vue.js&logoColor=white)](https://github.com/boluo140716/AiQuizForge-System)
-[![FastAPI](https://img.shields.io/badge/FastAPI-0.115-009688?logo=fastapi&logoColor=white)](https://github.com/boluo140716/AiQuizForge-System)
+[![FastAPI](https://img.shields.io/badge/FastAPI-0.136-009688?logo=fastapi&logoColor=white)](https://github.com/boluo140716/AiQuizForge-System)
 [![MySQL](https://img.shields.io/badge/MySQL-8.0-4479A1?logo=mysql&logoColor=white)](https://github.com/boluo140716/AiQuizForge-System)
 [![Redis](https://img.shields.io/badge/Redis-7-DC382D?logo=redis&logoColor=white)](https://github.com/boluo140716/AiQuizForge-System)
 [![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)](https://github.com/boluo140716/AiQuizForge-System)
@@ -28,7 +28,7 @@ Semantic chunking · question quality gates · BKT mastery · SM-2 spaced review
 Most AI quiz tools stop at “generate questions”. AiQuizForge closes the learning loop:
 
 1. **Write** a Markdown note.
-2. **Generate** a quiz with semantic chunking and question-quality gates.
+2. **Generate** single-choice, multiple-choice and true/false questions with structure-aware chunking and question-quality gates.
 3. **Answer** and update a Bayesian Knowledge Tracing (BKT) mastery estimate for each knowledge point.
 4. **Practice** adaptively at the edge of your ability (Zone of Proximal Development).
 5. **Review** with SM-2 spaced repetition before you forget.
@@ -47,23 +47,32 @@ Most AI quiz tools stop at “generate questions”. AiQuizForge closes the lear
 |:---:|:---:|
 | ![Markdown editor](assets/screenshots/editor.png) | ![Profile](assets/screenshots/profile.png) |
 
+| Generation progress | Mastery ranking |
+|:---:|:---:|
+| ![Generation progress](assets/screenshots/generating.png) | ![Mastery ranking](assets/screenshots/mastery-rank.png) |
+
+| Due reviews | Trash |
+|:---:|:---:|
+| ![Due reviews](assets/screenshots/review-due.png) | ![Trash](assets/screenshots/trash.png) |
+
 ## Features
 
 ### Learning loop
 - **Markdown-first notes** — single-column editor with edit/preview toggle and word count.
-- **Long-note generation** — semantic chunking + concurrent Map-Reduce, 1–10 single-choice questions.
-- **Question quality gate** — structural validation, duplicate/all-of-the-above/similar options, stem-equals-option, similarity dedupe.
+- **Long-note generation** — structure-aware chunking at Markdown headings and sentence boundaries, concurrent model calls inside the AI service, 1–10 single-choice, multiple-choice and true/false questions (selectable type mix, round-robin allocation).
+- **Question quality gate** — type-aware option count and answer-set validation, duplicate/all-of-the-above/similar options, stem-equals-option, similarity dedupe; multiple-choice uses all-or-nothing grading to keep the BKT binary observation consistent.
 - **Knowledge points & BKT** — automatic KP extraction, question tagging, per-KP mastery.
 - **Adaptive practice** — ZPD selection with a coverage reward, across notes and notebooks.
-- **SM-2 review** — due queue, review quizzes, and scheduling.
-- **Learning analytics** — KP radar, accuracy curve, weak-point table, targeted practice.
+- **SM-2 review** — due queue, review quizzes, scheduling, with intervals adjusted by KP mastery.
+- **Learning analytics** — KP radar, mastery ranking, accuracy curve, weak-point table, targeted practice.
+- **Data protection** — soft delete for notebooks/notes, trash restore and permanent purge, full learning-data JSON export.
 - **Interoperability** — import Markdown/TXT, export questions to CSV.
 
 ### Engineering
 - **Reliable async generation** — Celery + Redis, idempotency keys, exponential backoff with jitter, DLQ (`failed_task`), stuck-task watchdog, SSE progress.
-- **Shared state** — Redis-backed cache and rate limiting, safe across multiple API replicas.
+- **Shared state** — Redis-backed cache and rate limiting, so shared state does not depend on local process memory.
 - **Observability** — `/health/`, Prometheus `/metrics/`, optional Prometheus + Grafana stack.
-- **Tests** — 39 Django tests, AI-side chunking/quality tests, query-count regression tests.
+- **Tests** — 59 Django tests, AI-side chunking/quality/question-type tests, query-count regression tests; 3 mechanism-level fault-injection checks passed.
 
 ## Architecture
 
@@ -82,7 +91,7 @@ flowchart LR
 | Frontend | Vue 3.5, Vite, Element Plus, Pinia, ECharts |
 | Backend | Django 5.2, DRF, SimpleJWT, Celery, Redis |
 | Database | MySQL 8.0 |
-| AI service | FastAPI, OpenAI SDK, semantic chunking + quality gate |
+| AI service | FastAPI 0.136, Pydantic 2.13, OpenAI SDK, structure-aware chunking + quality gate |
 | Infra | Docker Compose, Nginx, Prometheus, Grafana |
 
 ## Quick start

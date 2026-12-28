@@ -24,7 +24,8 @@
     <div v-else-if="!submitted && questions.length > 0" class="quiz-content">
       <el-card class="question-card">
         <div class="question-header">
-          <el-tag type="warning" size="small">选择题</el-tag>
+          <el-tag type="warning" size="small">{{ typeLabel(currentQuestion.question_type) }}</el-tag>
+          <span v-if="currentQuestion.question_type === 'multiple'" class="question-hint">可多选，全部选对才得分</span>
           <span class="question-id">#{{ currentIndex + 1 }}</span>
         </div>
         <h3 class="question-stem">{{ currentQuestion.stem }}</h3>
@@ -32,7 +33,7 @@
           <div
             v-for="(option, idx) in currentQuestion.options"
             :key="idx"
-            :class="['option-item', { selected: selectedAnswers[currentQuestion.id] === optionLetters[idx] }]"
+            :class="['option-item', { selected: includesLetter(selectedAnswers[currentQuestion.id], optionLetters[idx]) }]"
             @click="selectAnswer(currentQuestion.id, optionLetters[idx])"
           >
             <div class="option-badge">{{ optionLetters[idx] }}</div>
@@ -124,16 +125,16 @@
             <div class="review-options">
               <div v-for="(opt, oi) in item.options" :key="oi" class="review-option"
                 :class="{
-                  correct: item.correct === optionLetters[oi],
-                  wrong: item.selected === optionLetters[oi] && !item.is_right
+                  correct: includesLetter(item.correct, optionLetters[oi]),
+                  wrong: includesLetter(item.selected, optionLetters[oi]) && !item.is_right
                 }"
               >
                 {{ optionLetters[oi] }}. {{ opt }}
-                <el-icon v-if="item.correct === optionLetters[oi]"><Check /></el-icon>
-                <el-icon v-else-if="item.selected === optionLetters[oi] && !item.is_right"><Close /></el-icon>
+                <el-icon v-if="includesLetter(item.correct, optionLetters[oi])"><Check /></el-icon>
+                <el-icon v-else-if="includesLetter(item.selected, optionLetters[oi]) && !item.is_right"><Close /></el-icon>
               </div>
             </div>
-            <div v-if="!item.is_right && item.explanation" class="review-explanation">
+            <div v-if="item.explanation" class="review-explanation">
               <el-icon><InfoFilled /></el-icon>
               解析：{{ item.explanation }}
             </div>
@@ -142,7 +143,8 @@
 
         <div class="result-actions">
           <el-button @click="$router.push('/')">返回首页</el-button>
-          <el-button type="primary" @click="retryQuiz">重新答题</el-button>
+          <el-button :loading="retrying" @click="retrySameQuiz">重做本卷</el-button>
+          <el-button type="primary" :loading="retrying" @click="retryAdaptive">再练一组</el-button>
         </div>
       </el-card>
     </div>
@@ -150,13 +152,13 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import { useRoute, useRouter, onBeforeRouteLeave } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   ArrowLeft, ArrowRight, Loading, Check, Close, InfoFilled
 } from '@element-plus/icons-vue'
-import { getQuizQuestions, submitQuizAnswers } from '@/api'
+import { getQuizQuestions, submitQuizAnswers, generateAdaptiveQuiz } from '@/api'
 
 const route = useRoute()
 const router = useRouter()
@@ -175,7 +177,7 @@ const currentQuestion = computed(() => questions.value[currentIndex.value] || {}
 const answeredQuestions = computed(() => {
   const set = new Set()
   Object.keys(selectedAnswers.value).forEach(qid => {
-    if (selectedAnswers.value[qid] == null) return
+    if (!selectedAnswers.value[qid]) return
     const idx = questions.value.findIndex(q => q.id == qid)
     if (idx !== -1) set.add(idx)
   })
@@ -184,6 +186,9 @@ const answeredQuestions = computed(() => {
 const answeredCount = computed(() => answeredQuestions.value.size)
 
 const optionLetters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('')
+const TYPE_LABELS = { single: '单选题', multiple: '多选题', true_false: '判断题' }
+const typeLabel = (t) => TYPE_LABELS[t] || '单选题'
+const includesLetter = (answer, letter) => !!answer && String(answer).toUpperCase().includes(letter)
 
 const scoreClass = computed(() => {
   if (!result.value) return ''
@@ -214,7 +219,17 @@ const fetchQuestions = async () => {
 const showEmptyState = computed(() => !loading.value && !submitted.value && questions.value.length === 0)
 
 const selectAnswer = (questionId, option) => {
-  selectedAnswers.value[questionId] = option
+  const q = questions.value.find(item => item.id === questionId)
+  if (q && q.question_type === 'multiple') {
+    const current = selectedAnswers.value[questionId] || ''
+    const letters = current.split('').filter(Boolean)
+    const next = letters.includes(option)
+      ? letters.filter(l => l !== option)
+      : [...letters, option].sort()
+    selectedAnswers.value[questionId] = next.join('') || null
+  } else {
+    selectedAnswers.value[questionId] = option
+  }
 }
 
 const prevQuestion = () => {
@@ -246,7 +261,7 @@ const submitQuiz = async () => {
   }
   try {
     const answers = Object.entries(selectedAnswers.value)
-      .filter(([_, selected]) => selected != null)
+      .filter(([_, selected]) => Boolean(selected))
       .map(([questionId, selected]) => ({
         question_id: parseInt(questionId),
         selected
@@ -263,7 +278,19 @@ const submitQuiz = async () => {
   }
 }
 
-const retryQuiz = () => {
+const retrying = ref(false)
+
+// 重做同一套测验会新增作答记录并再次更新掌握度与复习排程，须先明确告知
+const retrySameQuiz = async () => {
+  try {
+    await ElMessageBox.confirm(
+      '重做本卷会新增一次作答记录，并再次更新知识点掌握度与复习计划。若不想重复计入统计，请选择「再练一组」。',
+      '确认重做本卷',
+      { confirmButtonText: '仍要重做', cancelButtonText: '取消', type: 'warning' }
+    )
+  } catch {
+    return
+  }
   submitted.value = false
   result.value = null
   submitKey.value = ''
@@ -274,10 +301,36 @@ const retryQuiz = () => {
   currentIndex.value = 0
 }
 
+// 通过自适应组卷生成一份新练习卷副本，掌握度与复习排程仍记在原题上
+const retryAdaptive = async () => {
+  if (retrying.value) return
+  retrying.value = true
+  try {
+    const res = await generateAdaptiveQuiz({ count: questions.value.length || 5 })
+    router.push('/quiz/' + res.data.practice_quiz_id)
+  } catch (e) {
+    ElMessage.error(e.response?.data?.detail || '生成练习卷失败')
+  } finally {
+    retrying.value = false
+  }
+}
+
 onMounted(fetchQuestions)
 
+// 在 /quiz/:id 之间跳转时 Vue Router 复用同一组件实例，需重置状态并重新加载新练习卷
+watch(() => route.params.id, (newId, oldId) => {
+  if (!newId || newId === oldId) return
+  submitted.value = false
+  result.value = null
+  submitKey.value = ''
+  selectedAnswers.value = {}
+  currentIndex.value = 0
+  retrying.value = false
+  fetchQuestions()
+})
+
 onBeforeRouteLeave((to, from, next) => {
-  if (!submitted.value && Object.keys(selectedAnswers.value).some(k => selectedAnswers.value[k] != null)) {
+  if (!submitted.value && Object.values(selectedAnswers.value).some(Boolean)) {
     ElMessageBox.confirm('你有未提交的答案，确定要离开吗？', '提示', {
       confirmButtonText: '离开',
       cancelButtonText: '继续答题',
@@ -343,7 +396,13 @@ onBeforeRouteLeave((to, from, next) => {
   margin-bottom: 20px;
 }
 
+.question-hint {
+  color: #909399;
+  font-size: 13px;
+}
+
 .question-id {
+  margin-left: auto;
   color: #909399;
   font-size: 14px;
 }

@@ -127,6 +127,7 @@
           <div class="wrong-item-header">
             <div class="wrong-info">
               <el-tag type="danger" size="small">错误 {{ item.wrong_count }} 次</el-tag>
+              <el-tag type="info" size="small">{{ typeLabel(item.question_type) }}</el-tag>
               <span class="note-title">{{ item.note_title }}</span>
               <el-tag size="small" type="info">{{ item.notebook_name }}</el-tag>
             </div>
@@ -148,13 +149,14 @@
               v-for="(opt, idx) in item.question_options"
               :key="idx"
               :class="['option', {
-                correct: item.question_answer === opt,
-                wrong: item.user_answer === opt
+                correct: includesLetter(item.question_answer, optionLetters[idx]),
+                wrong: !includesLetter(item.question_answer, optionLetters[idx])
+                  && includesLetter(item.user_answer, optionLetters[idx])
               }]"
             >
-              {{ opt }}
-              <el-icon v-if="item.question_answer === opt" class="correct-icon"><Check /></el-icon>
-              <el-icon v-else-if="item.user_answer === opt" class="wrong-icon"><Close /></el-icon>
+              {{ optionLetters[idx] }}. {{ opt }}
+              <el-icon v-if="includesLetter(item.question_answer, optionLetters[idx])" class="correct-icon"><Check /></el-icon>
+              <el-icon v-else-if="includesLetter(item.user_answer, optionLetters[idx])" class="wrong-icon"><Close /></el-icon>
             </div>
           </div>
 
@@ -196,6 +198,11 @@ const wrongList = ref([])
 const page = ref(1)
 const pageSize = 10
 const total = ref(0)
+
+const optionLetters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('')
+const TYPE_LABELS = { single: '单选题', multiple: '多选题', true_false: '判断题' }
+const typeLabel = (t) => TYPE_LABELS[t] || '单选题'
+const includesLetter = (answer, letter) => !!answer && String(answer).toUpperCase().includes(letter)
 
 const filterQuizId = ref(null)
 const filterNotebookId = ref(null)

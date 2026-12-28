@@ -5,6 +5,7 @@ LLM-as-judge 评估流水线。
 """
 import difflib
 import re
+from question_types import expected_option_count, validate_answer
 
 _BANNED_OPTIONS = ('以上都对', '以上都不对', '以上皆是', '以上皆非', '都正确', '都不正确')
 _OPTION_PREFIX = re.compile(r'^\s*[A-Da-d][\.、:：\)）]\s*')
@@ -20,13 +21,17 @@ def check_question(q: dict) -> list[str]:
     stem = (q.get('stem') or '').strip()
     options = q.get('options') or []
     answer = (q.get('answer') or '').strip().upper()
+    qtype = q.get('question_type') or 'single'
 
     if len(stem) < 5:
         issues.append('题干过短')
-    if len(options) != 4:
-        issues.append('选项不是 4 个')
-    if answer not in ('A', 'B', 'C', 'D'):
-        issues.append('答案不是 A-D')
+    expected = expected_option_count(qtype)
+    if len(options) != expected:
+        issues.append(f'选项不是 {expected} 个')
+    try:
+        validate_answer(qtype, options, answer)
+    except ValueError as e:
+        issues.append(str(e))
 
     cleaned = []
     for opt in options:

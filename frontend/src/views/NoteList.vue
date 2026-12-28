@@ -34,16 +34,9 @@
         />
       </div>
       <div class="toolbar-right">
-        <input
-          ref="importInput"
-          type="file"
-          accept=".md,.markdown,.txt"
-          multiple
-          class="hidden-input"
-          @change="handleImport"
-        />
-        <el-button :loading="importing" @click="triggerImport">导入 Markdown</el-button>
-        <el-button @click="handleExport">导出题目 CSV</el-button>
+        <el-button type="success" :loading="adaptiveLoading" @click="handleAdaptivePractice">
+          自适应练习
+        </el-button>
         <el-button type="primary" @click="$router.push('/notes/new')">
           <el-icon><Plus /></el-icon>
           新建笔记
@@ -101,6 +94,12 @@
                 +{{ note.tags.length - 3 }}
               </el-tag>
             </div>
+            <div class="note-card-actions" @click.stop>
+              <el-button type="primary" link size="small" @click="startGenerate(note)">
+                <el-icon><MagicStick /></el-icon>
+                生成测验
+              </el-button>
+            </div>
           </el-card>
         </el-col>
       </el-row>
@@ -132,9 +131,9 @@
 import { ref, onMounted, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Plus, Search, MoreFilled } from '@element-plus/icons-vue'
+import { Plus, Search, MoreFilled, MagicStick } from '@element-plus/icons-vue'
 import { useNotebookStore } from '@/stores/notebook'
-import { getNotes, deleteNote, getNotebooks, importNotes, exportQuestions } from '@/api'
+import { getNotes, deleteNote, getNotebooks, generateAdaptiveQuiz } from '@/api'
 
 const router = useRouter()
 const route = useRoute()
@@ -147,8 +146,7 @@ const total = ref(0)
 const page = ref(1)
 const pageSize = 12
 const searchKeyword = ref('')
-const importInput = ref(null)
-const importing = ref(false)
+const adaptiveLoading = ref(false)
 
 // 获取笔记本列表
 const fetchNotebooks = async () => {
@@ -185,6 +183,28 @@ const fetchNotes = async () => {
   }
 }
 
+// 从笔记卡片直接发起出题，复用编辑页的题量选择与进度推送链路
+const startGenerate = (note) => {
+  router.push({ path: `/notes/${note.id}/edit`, query: { generate: '1' } })
+}
+
+// 按当前笔记本筛选范围发起自适应练习（未选笔记本时按全库抽题）
+const handleAdaptivePractice = async () => {
+  if (adaptiveLoading.value) return
+  adaptiveLoading.value = true
+  try {
+    const res = await generateAdaptiveQuiz({
+      notebook_id: store.currentNotebookId || undefined,
+      count: 5,
+    })
+    router.push('/quiz/' + res.data.practice_quiz_id)
+  } catch (e) {
+    ElMessage.error(e.response?.data?.detail || '自适应练习生成失败')
+  } finally {
+    adaptiveLoading.value = false
+  }
+}
+
 // 防抖搜索
 let debounceTimer = null
 const debouncedFetch = () => {
@@ -206,12 +226,12 @@ const handleNoteCommand = async (cmd, note) => {
   if (cmd === 'delete') {
     try {
       await ElMessageBox.confirm(
-        `确定要删除笔记「${note.title}」吗？`,
+        `删除笔记「${note.title}」后可在回收站恢复，确定删除吗？`,
         '删除确认',
-        { confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning' }
+        { confirmButtonText: '移入回收站', cancelButtonText: '取消', type: 'warning' }
       )
       await deleteNote(note.id)
-      ElMessage.success('删除成功')
+      ElMessage.success('已移入回收站，可在「回收站」恢复')
       fetchNotes()
     } catch (e) {
       // 用户取消删除
@@ -219,41 +239,10 @@ const handleNoteCommand = async (cmd, note) => {
   }
 }
 
-const triggerImport = () => importInput.value?.click()
-
-const handleImport = async (event) => {
-  const files = Array.from(event.target.files || [])
-  if (!files.length) return
-
-  importing.value = true
-  try {
-    const formData = new FormData()
-    files.forEach(file => formData.append('files', file))
-    if (store.currentNotebookId) formData.append('notebook_id', store.currentNotebookId)
-    const res = await importNotes(formData)
-    ElMessage.success(`已导入 ${res.data.created} 篇笔记`)
-    await fetchNotes()
-  } catch (err) {
-    ElMessage.error(err.response?.data?.detail || '导入失败')
-  } finally {
-    importing.value = false
-    event.target.value = ''
-  }
-}
-
-const handleExport = async () => {
-  try {
-    const res = await exportQuestions()
-    const url = URL.createObjectURL(new Blob([res.data]))
-    const link = document.createElement('a')
-    link.href = url
-    link.download = 'quizforge_questions.csv'
-    link.click()
-    URL.revokeObjectURL(url)
-  } catch (e) {
-    ElMessage.error('导出失败')
-  }
-}
+// 头像菜单导入成功后通过 store 版本号通知当前笔记列表刷新
+watch(() => store.notesRevision, () => {
+  fetchNotes()
+})
 
 onMounted(() => {
   fetchNotebooks()
@@ -429,6 +418,14 @@ watch(() => route.query.notebook, () => {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+}
+
+.note-card-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 12px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--qf-line);
 }
 
 .note-tags :deep(.el-tag) {
@@ -633,7 +630,4 @@ watch(() => route.query.notebook, () => {
   flex-wrap: wrap;
 }
 
-.hidden-input {
-  display: none;
-}
 </style>

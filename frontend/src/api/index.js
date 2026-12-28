@@ -22,10 +22,10 @@ export const updateProfile = (formData) =>
   })
 
 // ========== 测验 API ==========
-export const generateQuiz = (noteId, questionCount = 5, idempotencyKey = '') =>
+export const generateQuiz = (noteId, questionCount = 5, idempotencyKey = '', questionTypes = ['single']) =>
   axios.post(
     `/api/v1/quizzes/generate/${noteId}/`,
-    { question_count: questionCount },
+    { question_count: questionCount, question_types: questionTypes },
     idempotencyKey ? { headers: { 'Idempotency-Key': idempotencyKey } } : undefined
   )
 
@@ -85,3 +85,12 @@ export const importNotes = (formData) =>
 
 export const exportQuestions = () =>
   axios.get('/api/v1/io/export/', { responseType: 'blob' })
+
+// ========== 回收站 ==========
+export const getTrash = () => axios.get('/api/v1/trash/')
+export const restoreTrashItem = (kind, id) => axios.post(`/api/v1/trash/${kind}/${id}/`)
+export const purgeTrashItem = (kind, id) => axios.delete(`/api/v1/trash/${kind}/${id}/`)
+
+// ========== 学习数据导出 ==========
+export const exportLearningData = () =>
+  axios.get('/api/v1/learning/export/', { responseType: 'blob' })
