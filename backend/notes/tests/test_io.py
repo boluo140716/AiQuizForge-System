@@ -81,3 +81,21 @@ class InteropTests(BaseAPITestCase):
         self.assertEqual(response.status_code, 200)
         body = response.content.decode('utf-8-sig')
         self.assertNotIn('别人的题目', body)
+
+
+    def test_import_gbk_text(self):
+        """GBK 编码的 txt 不应乱码"""
+        upload = SimpleUploadedFile(
+            'Windows笔记.txt',
+            '高等数学：极限与连续。'.encode('gbk'),
+            content_type='text/plain',
+        )
+        r = self.client.post(
+            '/api/v1/io/import/',
+            {'files': [upload], 'notebook_id': self.notebook.id},
+            format='multipart',
+        )
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.data['created'], 1)
+        note = Note.objects.get(user=self.user, title='Windows笔记')
+        self.assertIn('极限与连续', note.content_md)

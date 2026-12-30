@@ -89,6 +89,8 @@ class QuestionTypeAPITests(BaseAPITestCase):
         self.assertEqual(resp.status_code, 202)
         quiz = Quiz.objects.get(id=resp.data['quiz_id'])
         self.assertEqual(quiz.question_types, ['single', 'multiple', 'true_false'])
+        # 同一笔记已有进行中任务会被复用；先把上一份模拟为已完成，再发起新配置
+        Quiz.objects.filter(id=quiz.id).update(status='completed')
 
         resp2 = self.client.post(
             f'/api/v1/quizzes/generate/{self.note.id}/',

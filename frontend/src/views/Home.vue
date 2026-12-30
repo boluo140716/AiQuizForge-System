@@ -9,9 +9,14 @@
         </div>
       </div>
       <p class="rail-label">笔记本</p>
-      <el-button class="rail-add" type="primary" @click="showAddDialog">
-        + 新建笔记本
-      </el-button>
+      <div class="rail-actions">
+        <el-button class="rail-btn rail-add" type="primary" @click="showAddDialog">
+          + 新建笔记本
+        </el-button>
+        <el-button class="rail-btn rail-manage" @click="openManage">
+          管理笔记本（重命名 / 排序）
+        </el-button>
+      </div>
       <el-menu
         :default-active="String(store.currentNotebookId)"
         @select="handleSelect"
@@ -63,10 +68,10 @@
         </div>
         <el-dropdown trigger="click" @command="handleCommand">
           <div class="user-info">
-            <el-avatar :size="36" :src="userAvatar" class="user-avatar">
-              {{ userInitial }}
+            <el-avatar :size="36" :src="userStore.avatar" class="user-avatar">
+              {{ userStore.initial }}
             </el-avatar>
-            <span class="username">{{ userDisplayName }}</span>
+            <span class="username">{{ userStore.displayName }}</span>
             <el-icon class="dropdown-arrow"><ArrowDown /></el-icon>
           </div>
           <template #dropdown>
@@ -82,6 +87,10 @@
               <el-dropdown-item command="export">
                 <el-icon><Download /></el-icon>
                 导出题目 CSV
+              </el-dropdown-item>
+              <el-dropdown-item command="export-notes">
+                <el-icon><Document /></el-icon>
+                导出笔记备份 ZIP
               </el-dropdown-item>
               <el-dropdown-item divided command="logout">
                 <el-icon><SwitchButton /></el-icon>
@@ -105,6 +114,32 @@
       @change="handleImport"
     />
 
+    <!-- 管理笔记本对话框 -->
+    <el-dialog v-model="manageVisible" title="管理笔记本" width="560px">
+      <p class="manage-hint">修改名称后点「保存」；用上下箭头调整侧边栏顺序，立即生效。</p>
+      <div v-if="manageList.length" class="manage-list">
+        <div v-for="(row, idx) in manageList" :key="row.id" class="manage-row">
+          <el-input
+            v-model="row.name"
+            size="small"
+            maxlength="60"
+            @keyup.enter="saveRename(row)"
+          />
+          <el-button
+            size="small"
+            :disabled="row.name.trim() === row.originalName || row.saving"
+            :loading="row.saving"
+            @click="saveRename(row)"
+          >
+            保存
+          </el-button>
+          <el-button size="small" :disabled="idx === 0" @click="moveRow(idx, -1)">↑</el-button>
+          <el-button size="small" :disabled="idx === manageList.length - 1" @click="moveRow(idx, 1)">↓</el-button>
+        </div>
+      </div>
+      <el-empty v-else description="暂无笔记本" :image-size="60" />
+    </el-dialog>
+
     <!-- 新建笔记本对话框 -->
     <el-dialog v-model="dialogVisible" title="新建笔记本" width="420px" @closed="newNotebookName = ''">
       <el-input
@@ -127,27 +162,21 @@
 import { ref, computed, onMounted } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useNotebookStore } from '@/stores/notebook'
-import { Delete, User, ArrowDown, SwitchButton, List, Warning, TrendCharts, UploadFilled, Download } from '@element-plus/icons-vue'
+import { useUserStore } from '@/stores/user'
+import { Delete, User, ArrowDown, SwitchButton, List, Warning, TrendCharts, UploadFilled, Download, Document } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { getCurrentUser, importNotes, exportQuestions } from '@/api'
-import axios from 'axios'
+import { importNotes, exportQuestions, exportNotesZip, updateNotebook, reorderNotebooks } from '@/api'
+import { logout } from '@/auth'
+import { downloadBlobResponse, localTimestamp } from '@/utils/download'
 
 const store = useNotebookStore()
+const userStore = useUserStore()
 const router = useRouter()
 const route = useRoute()
 
 const dialogVisible = ref(false)
 const newNotebookName = ref('')
 const creating = ref(false)
-const userName = ref('用户')
-const userDisplayName = ref('')
-const userEmail = ref('')
-const userAvatar = ref('')
-
-// 计算用户首字母（无头像时回退）
-const userInitial = computed(() => {
-  return userDisplayName.value?.charAt(0)?.toUpperCase() || 'U'
-})
 
 // 只渲染有效笔记本
 const validNotebooks = computed(() =>
@@ -164,6 +193,8 @@ const studyNavItems = [
 
 const importInput = ref(null)
 const importing = ref(false)
+const manageVisible = ref(false)
+const manageList = ref([])
 
 const triggerImport = () => importInput.value?.click()
 
@@ -177,7 +208,11 @@ const handleImport = async (event) => {
     files.forEach(file => formData.append('files', file))
     if (store.currentNotebookId) formData.append('notebook_id', store.currentNotebookId)
     const res = await importNotes(formData)
-    ElMessage.success(`已导入 ${res.data.created} 篇笔记`)
+    const parts = [`已导入 ${res.data.created} 篇笔记`]
+    if (res.data.renamed) parts.push(`${res.data.renamed} 篇重名已自动加序号`)
+    if (res.data.skipped) parts.push(`${res.data.skipped} 篇跳过`)
+    ElMessage.success(`${parts.join('，')}（目标：${res.data.notebook_name || '导入笔记'}）`)
+    await store.fetchNotebooks()
     store.bumpNotesRevision()
   } catch (err) {
     ElMessage.error(err.response?.data?.detail || '导入失败')
@@ -187,15 +222,67 @@ const handleImport = async (event) => {
   }
 }
 
+const handleExportNotes = async () => {
+  try {
+    const res = await exportNotesZip()
+    downloadBlobResponse(res, `quizforge_notes-${localTimestamp()}.zip`)
+  } catch (e) {
+    ElMessage.error('导出笔记失败')
+  }
+}
+
+const openManage = async () => {
+  await store.fetchNotebooks()
+  manageList.value = store.notebooks
+    .filter(n => n && n.id)
+    .map(n => ({ id: n.id, name: n.name, originalName: n.name, saving: false }))
+  manageVisible.value = true
+}
+
+const saveRename = async (row) => {
+  const name = row.name.trim()
+  if (!name) {
+    ElMessage.warning('笔记本名称不能为空')
+    row.name = row.originalName
+    return
+  }
+  if (name === row.originalName || row.saving) return
+  row.saving = true
+  try {
+    await updateNotebook(row.id, { name })
+    row.originalName = name
+    row.name = name
+    await store.fetchNotebooks()
+    ElMessage.success('已重命名')
+  } catch (e) {
+    ElMessage.error(errorMessageOf(e) || '重命名失败')
+    row.name = row.originalName
+  } finally {
+    row.saving = false
+  }
+}
+
+const moveRow = async (idx, delta) => {
+  const target = idx + delta
+  if (target < 0 || target >= manageList.value.length) return
+  const next = [...manageList.value]
+  const [item] = next.splice(idx, 1)
+  next.splice(target, 0, item)
+  const prev = manageList.value
+  manageList.value = next
+  try {
+    await reorderNotebooks(next.map(r => r.id))
+    await store.fetchNotebooks()
+  } catch (e) {
+    manageList.value = prev
+    ElMessage.error(e.response?.data?.detail || '排序保存失败')
+  }
+}
+
 const handleExport = async () => {
   try {
     const res = await exportQuestions()
-    const url = URL.createObjectURL(new Blob([res.data]))
-    const link = document.createElement('a')
-    link.href = url
-    link.download = 'quizforge_questions.csv'
-    link.click()
-    URL.revokeObjectURL(url)
+    downloadBlobResponse(res, `quizforge_questions-${localTimestamp()}.csv`)
   } catch (e) {
     ElMessage.error('导出失败')
   }
@@ -203,21 +290,12 @@ const handleExport = async () => {
 
 onMounted(async () => {
   await store.fetchNotebooks()
-  await fetchUserInfo()
-})
-
-// 获取用户信息
-const fetchUserInfo = async () => {
   try {
-    const res = await getCurrentUser()
-    userName.value = res.data.username
-    userDisplayName.value = res.data.display_name || res.data.username
-    userEmail.value = res.data.email || ''
-    userAvatar.value = res.data.avatar || ''
+    await userStore.fetch()
   } catch (e) {
     console.error('获取用户信息失败', e)
   }
-}
+})
 
 const showAddDialog = () => {
   newNotebookName.value = ''
@@ -303,18 +381,19 @@ const handleCommand = async (cmd) => {
     triggerImport()
   } else if (cmd === 'export') {
     await handleExport()
+  } else if (cmd === 'export-notes') {
+    await handleExportNotes()
   } else if (cmd === 'logout') {
     try {
       await ElMessageBox.confirm('确定要退出登录吗？', '退出登录', {
         confirmButtonText: '确定', cancelButtonText: '取消', type: 'info'
       })
-      localStorage.removeItem('access_token')
-      localStorage.removeItem('refresh_token')
-      delete axios.defaults.headers.common['Authorization']
-      router.push('/login')
     } catch (e) {
-      // 用户取消退出
+      return // 用户取消退出
     }
+    await logout() // 后端吊销当前 access/refresh 并清除 Cookie
+    userStore.clear()
+    window.location.replace('/login')
   }
 }
 </script>
@@ -608,10 +687,57 @@ const handleCommand = async (cmd) => {
   color: var(--qf-muted);
 }
 
-.rail-add {
+.rail-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 18px;
+}
+
+.rail-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
+
+.rail-actions :deep(.el-button.rail-btn) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
   width: 100%;
-  margin-bottom: 12px;
-  justify-content: flex-start;
+  height: 38px;
+  padding: 0 12px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow: none;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.rail-actions :deep(.el-button.rail-add) {
+  background: var(--qf-primary);
+  border: 1px solid var(--qf-primary);
+  color: #fff;
+}
+
+.rail-actions :deep(.el-button.rail-add:hover) {
+  background: #174537;
+  border-color: #174537;
+  color: #fff;
+  transform: none;
+  box-shadow: none;
+}
+
+.rail-actions :deep(.el-button.rail-manage) {
+  background: var(--qf-surface);
+  border: 1px solid var(--qf-line);
+  color: var(--qf-ink-soft);
+}
+
+.rail-actions :deep(.el-button.rail-manage:hover) {
+  background: var(--qf-primary-soft);
+  border-color: var(--qf-primary);
+  color: var(--qf-primary);
+  transform: none;
+  box-shadow: none;
 }
 
 .sidebar :deep(.el-menu) {
@@ -807,5 +933,27 @@ const handleCommand = async (cmd) => {
     margin: 0 -16px 20px;
     padding: 0 16px;
   }
+}
+
+.manage-hint {
+  margin: 0 0 12px;
+  font-size: 12px;
+  color: #86868b;
+}
+
+.manage-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.manage-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.manage-row .el-input {
+  flex: 1;
 }
 </style>

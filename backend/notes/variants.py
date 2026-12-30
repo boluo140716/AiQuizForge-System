@@ -65,3 +65,22 @@ def shuffle_question_options(options, answer, explanation, question_type="single
         new_answer = letter_map[answer[0]]
     new_explanation = remap_explanation_letters(explanation, letter_map)
     return new_options, new_answer, new_explanation
+
+
+def inverse_option_letter_map(origin_options, variant_options):
+    """由原题选项与打乱后选项推导「副本字母 -> 原题字母」映射。
+
+    按选项内容一一匹配；选项数不等、有重复或内容变动时返回空字典，
+    调用方退化为恒等映射，避免改写无法确认对应关系的历史答案。
+    """
+    origin = list(origin_options or [])
+    variant = list(variant_options or [])
+    if len(origin) != len(variant) or len(origin) < 2:
+        return {}
+    origin_index = {opt: i for i, opt in enumerate(origin)}
+    if len(origin_index) != len(origin) or set(variant) != set(origin):
+        return {}
+    return {
+        chr(65 + new_pos): chr(65 + origin_index[opt])
+        for new_pos, opt in enumerate(variant)
+    }

@@ -48,8 +48,39 @@
               {{ profile?.display_name || profile?.username }}
             </h1>
           </div>
-          <p class="email">{{ profile?.email || '未设置邮箱' }}</p>
-          <p class="join-date">加入于 {{ profile?.date_joined?.slice(0, 10) }}</p>
+          <p class="email">
+            {{ profile?.email || '未设置邮箱' }}
+            <el-tag v-if="profile?.email_verified" size="small" type="success" effect="plain">已验证</el-tag>
+          </p>
+          <p class="join-date">
+            加入于 {{ formatDate(profile?.date_joined) }}
+            <span v-if="profile?.last_login"> · 最近登录 {{ formatDate(profile.last_login) }}</span>
+            <span> · 活跃会话 {{ profile?.active_sessions || 0 }}</span>
+          </p>
+          <div class="user-actions">
+            <el-button
+              v-if="profile?.avatar"
+              size="small"
+              class="pwd-entry-btn"
+              :disabled="avatarUploading"
+              @click="handleRemoveAvatar"
+            >
+              <el-icon><Delete /></el-icon>
+              移除头像
+            </el-button>
+            <el-button size="small" class="pwd-entry-btn" @click="openPasswordDialog">
+              <el-icon><Lock /></el-icon>
+              修改密码
+            </el-button>
+            <el-button size="small" class="pwd-entry-btn" @click="openEmailDialog">
+              <el-icon><Message /></el-icon>
+              更换邮箱
+            </el-button>
+            <el-button size="small" class="pwd-entry-btn danger-btn" @click="handleLogoutAll">
+              <el-icon><SwitchButton /></el-icon>
+              登出所有设备
+            </el-button>
+          </div>
         </div>
       </div>
     </el-card>
@@ -95,49 +126,147 @@
             <el-icon><TrendCharts /></el-icon>
           </div>
           <div class="stat-content">
-            <div class="stat-value">{{ ((profile?.avg_correct_rate || 0) * 100).toFixed(0) }}%</div>
+            <div class="stat-value">{{ ((profile?.avg_correct_rate || 0) * 100).toFixed(1) }}%</div>
             <div class="stat-label">平均正确率</div>
           </div>
         </el-card>
       </el-col>
     </el-row>
 
-    <!-- 学习进度 -->
-    <el-card class="progress-card">
+    <!-- 学习概览：全部取自学习分析总览接口，不展示估算百分比 -->
+    <el-card class="progress-card" v-loading="overviewLoading">
       <h3>学习概览</h3>
       <div class="progress-item">
-        <span class="progress-label">笔记完成度</span>
+        <span class="progress-label">正式测验平均正确率</span>
         <el-progress
-          :percentage="notesProgress"
+          :percentage="overviewPct"
           :stroke-width="10"
           :color="'#1d1d1f'"
         />
+        <p class="progress-hint">按答对题数 / 总题数统计，不含临时练习卷</p>
       </div>
       <div class="progress-item">
-        <span class="progress-label">测验参与度</span>
+        <span class="progress-label">已掌握知识点 {{ overview?.mastered_kps || 0 }} / {{ overview?.total_kps || 0 }}</span>
         <el-progress
-          :percentage="quizProgress"
+          :percentage="masteryPct"
           :stroke-width="10"
           :color="'#86868b'"
         />
+        <p class="progress-hint">掌握度 ≥ 0.8 且作答 ≥ 5 次计为已掌握</p>
       </div>
-      <div class="progress-item">
-        <span class="progress-label">错题纠正率</span>
-        <el-progress
-          :percentage="wrongProgress"
-          :stroke-width="10"
-          :color="'#f56c6c'"
-        />
+      <div class="progress-item progress-facts">
+        <span class="progress-label">待处理</span>
+        <div class="fact-row">
+          <span class="fact-item clickable" @click="$router.push('/learning')">
+            待复习到期 <b>{{ overview?.due_count || 0 }}</b> 项
+          </span>
+          <span class="fact-item clickable" @click="$router.push('/wrong-questions')">
+            错题待攻克 <b>{{ profile?.total_wrong_questions || 0 }}</b> 题
+          </span>
+        </div>
       </div>
     </el-card>
+
+    <!-- 修改密码弹窗：由头像旁「修改密码」入口触发 -->
+    <el-dialog v-model="pwdDialogVisible" title="修改密码" width="440px" @closed="resetPwdForm">
+      <el-form class="pwd-form" label-position="top" @submit.prevent>
+        <el-form-item label="原密码">
+          <el-input
+            v-model="pwdForm.old_password"
+            type="password"
+            show-password
+            autocomplete="current-password"
+            placeholder="请输入当前密码"
+          />
+        </el-form-item>
+        <el-form-item label="新密码">
+          <el-input
+            v-model="pwdForm.new_password"
+            type="password"
+            show-password
+            autocomplete="new-password"
+            placeholder="请输入新密码（至少 8 位）"
+          />
+        </el-form-item>
+        <el-form-item label="确认新密码">
+          <el-input
+            v-model="pwdForm.new_password2"
+            type="password"
+            show-password
+            autocomplete="new-password"
+            placeholder="请再次输入新密码"
+          />
+        </el-form-item>
+      </el-form>
+      <ul v-if="pwdForm.new_password" class="pwd-rules">
+        <li :class="{ ok: passwordRules.length }">至少 8 位</li>
+        <li :class="{ ok: passwordRules.notPersonal }">不含用户名或邮箱前缀</li>
+        <li :class="{ ok: passwordRules.notCommon }">不是常见弱密码</li>
+        <li :class="{ ok: passwordRules.notNumeric }">不能全为数字</li>
+      </ul>
+      <el-alert v-if="pwdErrors.length" :closable="false" type="error" show-icon class="form-errors">
+        <template #default>
+          <div v-for="(msg, idx) in pwdErrors" :key="idx">{{ msg }}</div>
+        </template>
+      </el-alert>
+      <template #footer>
+        <el-button @click="pwdDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="pwdSaving" @click="handleChangePassword">
+          保存新密码
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 更换邮箱弹窗 -->
+    <el-dialog v-model="emailDialogVisible" title="更换邮箱" width="440px" @closed="resetEmailForm">
+      <el-form label-position="top" @submit.prevent>
+        <el-form-item label="当前邮箱">
+          <el-input :model-value="profile?.email" disabled />
+        </el-form-item>
+        <el-form-item label="新邮箱">
+          <div class="code-row">
+            <el-input v-model="emailForm.email" placeholder="请输入新邮箱" />
+            <el-button
+              :disabled="emailCodeSending || emailCodeCountdown > 0 || !emailForm.email"
+              :loading="emailCodeSending"
+              @click="handleSendEmailCode"
+            >
+              {{ emailCodeCountdown > 0 ? `${emailCodeCountdown}s 后重发` : '获取验证码' }}
+            </el-button>
+          </div>
+        </el-form-item>
+        <el-form-item label="邮箱验证码">
+          <el-input v-model="emailForm.email_code" maxlength="6" placeholder="请输入 6 位验证码" />
+        </el-form-item>
+        <el-form-item label="当前密码">
+          <el-input
+            v-model="emailForm.password"
+            type="password"
+            show-password
+            autocomplete="current-password"
+            placeholder="请输入当前密码确认身份"
+          />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="emailDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="emailSaving" @click="handleChangeEmail">
+          保存新邮箱
+        </el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup>
-import { ref, computed, onMounted, nextTick } from 'vue'
-import { ArrowLeft, Document, List, Warning, TrendCharts, Camera } from '@element-plus/icons-vue'
-import { getUserProfile, updateProfile } from '@/api'
-import { ElMessage } from 'element-plus'
+import { ref, computed, onMounted, nextTick, reactive } from 'vue'
+import { ArrowLeft, Document, List, Warning, TrendCharts, Camera, Lock, Delete, Message, SwitchButton } from '@element-plus/icons-vue'
+import { getUserProfile, getLearningOverview, updateProfile, clearAvatar, changePassword, changeEmail, logoutAll, sendEmailCode } from '@/api'
+import { useUserStore } from '@/stores/user'
+import { clearAccessToken } from '@/auth'
+import { ElMessage, ElMessageBox } from 'element-plus'
+
+const userStore = useUserStore()
 
 const loading = ref(false)
 const profile = ref(null)
@@ -147,28 +276,47 @@ const avatarUploading = ref(false)
 const avatarUrl = computed(() => profile.value?.avatar || '')
 const avatarFallback = computed(() => profile.value?.username?.charAt(0)?.toUpperCase() || 'U')
 
-const notesProgress = computed(() => {
-  const total = profile.value?.total_notes || 0
-  return Math.min(total * 10, 100)
+// 后端按 UTC 序列化，按本地时区显示日期，避免 00:00—08:00 注册时差一天
+const formatDate = (value) => {
+  if (!value) return '未知'
+  const d = new Date(value)
+  if (Number.isNaN(d.getTime())) return String(value).slice(0, 10)
+  return new Intl.DateTimeFormat('zh-CN', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric', month: '2-digit', day: '2-digit'
+  }).format(d).replace(/\//g, '-')
+}
+
+const overview = ref(null)
+const overviewLoading = ref(false)
+
+const overviewPct = computed(() =>
+  Number((overview.value?.avg_correct_rate_pct || 0).toFixed(1))
+)
+const masteryPct = computed(() => {
+  const total = overview.value?.total_kps || 0
+  return total ? Math.round((overview.value?.mastered_kps || 0) / total * 100) : 0
 })
 
-const quizProgress = computed(() => {
-  const total = profile.value?.total_quizzes || 0
-  return Math.min(total * 20, 100)
-})
-
-const wrongProgress = computed(() => {
-  const wrong = profile.value?.total_wrong_questions || 0
-  const total = profile.value?.total_quizzes || 1
-  if (total === 0) return 100
-  return Math.max(100 - (wrong / total * 100), 0)
-})
+const fetchOverview = async () => {
+  overviewLoading.value = true
+  try {
+    const res = await getLearningOverview()
+    overview.value = res.data
+  } catch (e) {
+    overview.value = null
+  } finally {
+    overviewLoading.value = false
+  }
+}
 
 const fetchProfile = async () => {
   loading.value = true
   try {
     const res = await getUserProfile()
     profile.value = res.data
+    userStore.setProfile(res.data)
+    await fetchOverview()
   } catch (e) {
     ElMessage.error('获取个人资料失败')
   } finally {
@@ -200,6 +348,7 @@ const saveDisplayName = async () => {
     formData.append('display_name', val)
     const res = await updateProfile(formData)
     profile.value = { ...profile.value, display_name: res.data.display_name, avatar: res.data.avatar }
+    userStore.setProfile(res.data)
     ElMessage.success('昵称已更新')
   } catch (e) {
     ElMessage.error(e.response?.data?.display_name?.[0] || '修改失败')
@@ -213,7 +362,22 @@ const cancelEditName = () => {
 }
 
 const triggerUpload = () => {
+  if (avatarUploading.value) return
   fileInputRef.value?.click()
+}
+
+const handleRemoveAvatar = async () => {
+  avatarUploading.value = true
+  try {
+    const res = await clearAvatar()
+    profile.value = { ...profile.value, avatar: res.data.avatar }
+    userStore.setProfile(res.data)
+    ElMessage.success('头像已移除')
+  } catch (e) {
+    ElMessage.error('移除头像失败')
+  } finally {
+    avatarUploading.value = false
+  }
 }
 
 const handleAvatarChange = async (e) => {
@@ -236,6 +400,7 @@ const handleAvatarChange = async (e) => {
     formData.append('avatar', file)
     const res = await updateProfile(formData)
     profile.value = { ...profile.value, avatar: res.data.avatar, display_name: res.data.display_name }
+    userStore.setProfile(res.data)
     ElMessage.success('头像已更新')
   } catch (err) {
     const detail = err.response?.data?.avatar?.[0] || err.response?.data?.detail || '上传失败'
@@ -246,6 +411,164 @@ const handleAvatarChange = async (e) => {
   }
 }
 
+const COMMON_PASSWORDS = ['password', '12345678', 'qwerty123', 'admin123', 'iloveyou', 'abc12345', '11111111', 'testpass123']
+const pwdForm = reactive({
+  old_password: '',
+  new_password: '',
+  new_password2: ''
+})
+const pwdDialogVisible = ref(false)
+const pwdSaving = ref(false)
+const pwdErrors = ref([])
+
+const passwordRules = computed(() => {
+  const pwd = pwdForm.new_password || ''
+  const lower = pwd.toLowerCase()
+  const username = (profile.value?.username || '').toLowerCase()
+  const emailPrefix = (profile.value?.email || '').split('@')[0].toLowerCase()
+  return {
+    length: pwd.length >= 8,
+    notPersonal: (!username || !lower.includes(username)) && (!emailPrefix || !lower.includes(emailPrefix)),
+    notCommon: !COMMON_PASSWORDS.some(p => lower.includes(p)),
+    notNumeric: !/^\d+$/.test(pwd)
+  }
+})
+
+const resetPwdForm = () => {
+  pwdForm.old_password = ''
+  pwdForm.new_password = ''
+  pwdForm.new_password2 = ''
+  pwdErrors.value = []
+}
+
+const openPasswordDialog = () => {
+  resetPwdForm()
+  pwdDialogVisible.value = true
+}
+
+const handleChangePassword = async () => {
+  pwdErrors.value = []
+  if (!pwdForm.old_password || !pwdForm.new_password) {
+    ElMessage.warning('请填写原密码和新密码')
+    return
+  }
+  if (pwdForm.new_password.length < 8) {
+    ElMessage.warning('新密码至少需要 8 位')
+    return
+  }
+  if (pwdForm.new_password !== pwdForm.new_password2) {
+    ElMessage.warning('两次输入的新密码不一致')
+    return
+  }
+  pwdSaving.value = true
+  try {
+    await changePassword({
+      old_password: pwdForm.old_password,
+      new_password: pwdForm.new_password,
+      new_password2: pwdForm.new_password2
+    })
+    clearAccessToken()
+    userStore.clear()
+    await ElMessageBox.alert('密码已修改，请使用新密码重新登录', '修改成功', {
+      confirmButtonText: '去登录',
+      type: 'success',
+      showClose: false
+    }).catch(() => {})
+    window.location.replace('/login')
+  } catch (e) {
+    const detail = e.response?.data?.detail || '修改密码失败'
+    pwdErrors.value = String(detail).split('；').filter(Boolean)
+  } finally {
+    pwdSaving.value = false
+  }
+}
+
+const emailForm = reactive({ email: '', email_code: '', password: '' })
+const emailDialogVisible = ref(false)
+const emailSaving = ref(false)
+const emailCodeSending = ref(false)
+const emailCodeCountdown = ref(0)
+let countdownTimer = null
+
+const resetEmailForm = () => {
+  emailForm.email = ''
+  emailForm.email_code = ''
+  emailForm.password = ''
+  emailCodeCountdown.value = 0
+  if (countdownTimer) {
+    clearInterval(countdownTimer)
+    countdownTimer = null
+  }
+}
+
+const openEmailDialog = () => {
+  resetEmailForm()
+  emailDialogVisible.value = true
+}
+
+const handleSendEmailCode = async () => {
+  emailCodeSending.value = true
+  try {
+    await sendEmailCode({ purpose: 'change_email', email: emailForm.email.trim() })
+    ElMessage.success('验证码已发送，10 分钟内有效')
+    emailCodeCountdown.value = 60
+    countdownTimer = setInterval(() => {
+      emailCodeCountdown.value -= 1
+      if (emailCodeCountdown.value <= 0) {
+        clearInterval(countdownTimer)
+        countdownTimer = null
+      }
+    }, 1000)
+  } catch (e) {
+    ElMessage.error(e.response?.data?.detail || '验证码发送失败')
+  } finally {
+    emailCodeSending.value = false
+  }
+}
+
+const handleChangeEmail = async () => {
+  if (!emailForm.email || !emailForm.email_code || !emailForm.password) {
+    ElMessage.warning('请填写新邮箱、验证码和当前密码')
+    return
+  }
+  emailSaving.value = true
+  try {
+    const res = await changeEmail({
+      email: emailForm.email.trim(),
+      email_code: emailForm.email_code.trim(),
+      password: emailForm.password
+    })
+    profile.value = { ...profile.value, email: res.data.email }
+    userStore.setProfile(res.data)
+    emailDialogVisible.value = false
+    ElMessage.success('邮箱已更新')
+  } catch (e) {
+    ElMessage.error(e.response?.data?.detail || '更换邮箱失败')
+  } finally {
+    emailSaving.value = false
+  }
+}
+
+const handleLogoutAll = async () => {
+  try {
+    await ElMessageBox.confirm('将登出所有已登录设备（含当前浏览器），需要用密码重新登录。', '登出所有设备', {
+      confirmButtonText: '确定登出',
+      cancelButtonText: '取消',
+      type: 'warning'
+    })
+  } catch {
+    return
+  }
+  try {
+    await logoutAll()
+  } catch {
+    // 令牌已失效也按登出处理
+  }
+  clearAccessToken()
+  userStore.clear()
+  window.location.replace('/login?expired=1')
+}
+
 onMounted(fetchProfile)
 </script>
 
@@ -254,6 +577,57 @@ onMounted(fetchProfile)
   padding: 0;
   min-height: auto;
   background: transparent;
+}
+
+.user-actions {
+  margin-top: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.pwd-entry-btn {
+  border-color: var(--qf-border, #dcdfe6);
+  color: var(--qf-ink, #1d1d1f);
+}
+
+.pwd-entry-btn:hover {
+  border-color: var(--qf-primary);
+  color: var(--qf-primary);
+}
+
+.danger-btn:hover {
+  border-color: #f56c6c;
+  color: #f56c6c;
+}
+
+.pwd-form {
+  max-width: 100%;
+}
+
+.pwd-rules {
+  margin: -6px 0 0;
+  padding: 0 0 0 18px;
+  font-size: 12px;
+  color: var(--qf-muted);
+}
+
+.pwd-rules li.ok {
+  color: #2e7d52;
+}
+
+.form-errors {
+  margin-top: 12px;
+}
+
+.code-row {
+  display: flex;
+  gap: 8px;
+  width: 100%;
+}
+
+.code-row .el-button {
+  flex-shrink: 0;
 }
 
 .page-header {
@@ -493,6 +867,41 @@ onMounted(fetchProfile)
   font-size: 11px;
   letter-spacing: 0.06em;
   color: var(--qf-muted);
+}
+
+.progress-hint {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: var(--qf-muted);
+}
+
+.fact-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.fact-item {
+  padding: 8px 14px;
+  border: 1px solid var(--qf-border, #dcdfe6);
+  border-radius: 3px;
+  font-size: 13px;
+  color: var(--qf-ink, #1d1d1f);
+}
+
+.fact-item.clickable {
+  cursor: pointer;
+  transition: border-color 0.16s ease, color 0.16s ease;
+}
+
+.fact-item.clickable:hover {
+  border-color: var(--qf-primary);
+  color: var(--qf-primary);
+}
+
+.fact-item b {
+  font-family: var(--qf-mono);
+  font-size: 15px;
 }
 
 /* ============ Mobile: <= 768px ============ */

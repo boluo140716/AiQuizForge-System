@@ -22,10 +22,13 @@
           </div>
           <div v-if="review.last_attempt" class="overview-score">
             <div class="score-circle" :class="scoreClass">
-              <span class="score-val">{{ review.last_attempt.correct_rate ? (review.last_attempt.correct_rate * 100).toFixed(0) : 0 }}</span>
-              <span class="score-unit">分</span>
+              <span class="score-val">{{ (review.last_attempt.correct_rate * 100).toFixed(1) }}</span>
+              <span class="score-unit">% 正确率</span>
             </div>
-            <span class="score-detail">{{ review.last_attempt.score }} / {{ review.last_attempt.total }}</span>
+            <span class="score-detail">
+              得分 {{ review.last_attempt.score }} / {{ review.last_attempt.total }}
+              <template v-if="review.last_attempt.duration_seconds"> · 用时 {{ formatDuration(review.last_attempt.duration_seconds) }}</template>
+            </span>
           </div>
         </div>
       </el-card>
@@ -36,7 +39,7 @@
           <h3>题目与答案</h3>
           <el-button size="small" @click="showAttempts = true">
             <el-icon><List /></el-icon>
-            查看所有答题记录 ({{ attempts.length }})
+            查看所有答题记录 ({{ attemptTotal }})
           </el-button>
         </div>
 
@@ -77,6 +80,11 @@
             </div>
           </div>
 
+          <div v-if="lastAnswerFor(q.id)" class="q-answer-compare">
+            <span>你的答案：<strong :class="lastAnswerFor(q.id).is_right ? 'text-success' : 'text-danger'">{{ lastAnswerFor(q.id).selected || '未作答' }}</strong></span>
+            <span>正确答案：<strong class="text-success">{{ q.answer }}</strong></span>
+          </div>
+
           <div v-if="q.explanation" class="q-explanation">
             <el-icon><InfoFilled /></el-icon>
             <div>
@@ -100,10 +108,11 @@
         >
           <div class="attempt-header">
             <el-tag :type="att.correct_rate >= 0.8 ? 'success' : att.correct_rate >= 0.6 ? 'warning' : 'danger'" size="small">
-              第 {{ attempts.length - idx }} 次
+              第 {{ attemptTotal - ((attemptPage - 1) * attemptPageSize + idx) }} 次
             </el-tag>
             <span class="attempt-score">{{ att.score }} / {{ att.total }}</span>
-            <span class="attempt-rate">正确率 {{ (att.correct_rate * 100).toFixed(0) }}%</span>
+            <span class="attempt-rate">正确率 {{ (att.correct_rate * 100).toFixed(1) }}%</span>
+            <span v-if="att.duration_seconds" class="attempt-rate">用时 {{ formatDuration(att.duration_seconds) }}</span>
             <span class="attempt-date">{{ att.completed_at?.slice(0, 16).replace('T', ' ') }}</span>
           </div>
           <div class="attempt-detail">
@@ -119,6 +128,15 @@
             </div>
           </div>
         </div>
+        <el-pagination
+          v-if="attemptTotal > attemptPageSize"
+          class="attempt-pagination"
+          layout="prev, pager, next"
+          :current-page="attemptPage"
+          :page-size="attemptPageSize"
+          :total="attemptTotal"
+          @current-change="fetchAttempts"
+        />
       </div>
 
       <template #footer>
@@ -144,6 +162,14 @@ const loading = ref(false)
 const review = ref(null)
 const attempts = ref([])
 const showAttempts = ref(false)
+const attemptPage = ref(1)
+const attemptPageSize = 10
+const attemptTotal = ref(0)
+
+const formatDuration = (seconds) => {
+  const s = Math.max(0, Math.round(seconds || 0))
+  return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`
+}
 
 const optionLetters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('')
 const TYPE_LABELS = { single: '单选题', multiple: '多选题', true_false: '判断题' }
@@ -173,15 +199,27 @@ const lastAnswerFor = (questionId) => {
   return review.value.last_attempt.answers_detail.find(a => a.question_id === questionId)
 }
 
+const fetchAttempts = async (page = 1) => {
+  attemptPage.value = page
+  try {
+    const res = await getQuizAttempts(quizId.value, { page, page_size: attemptPageSize })
+    const data = res.data
+    if (Array.isArray(data)) {
+      attempts.value = data
+      attemptTotal.value = data.length
+    } else {
+      attempts.value = data.results || []
+      attemptTotal.value = data.count ?? attempts.value.length
+    }
+  } catch (e) {
+    ElMessage.error('获取答题记录失败')
+  }
+}
+
 const fetchReview = async () => {
   loading.value = true
   try {
-    const [reviewRes, attemptRes] = await Promise.all([
-      getQuizReview(quizId.value),
-      getQuizAttempts(quizId.value).catch(() => ({ data: [] }))
-    ])
-    review.value = reviewRes.data
-    attempts.value = Array.isArray(attemptRes.data) ? attemptRes.data : (attemptRes.data.results || [])
+    await Promise.all([getQuizReview(quizId.value).then(res => { review.value = res.data }), fetchAttempts(1)])
   } catch (e) {
     ElMessage.error('获取回顾数据失败')
   } finally {
@@ -251,8 +289,8 @@ onMounted(fetchReview)
 }
 
 .score-circle {
-  width: 72px;
-  height: 72px;
+  width: 88px;
+  height: 88px;
   border-radius: 50%;
   display: flex;
   flex-direction: column;
@@ -284,6 +322,7 @@ onMounted(fetchReview)
 .score-unit {
   font-size: 11px;
   opacity: 0.8;
+  white-space: nowrap;
 }
 
 .score-detail {
@@ -425,6 +464,23 @@ onMounted(fetchReview)
 .q-explanation .el-icon {
   margin-top: 2px;
   flex-shrink: 0;
+}
+
+.q-answer-compare {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 20px;
+  margin-bottom: 12px;
+  font-size: 13px;
+  color: #4a5750;
+}
+
+.text-success { color: #1f7a4c; }
+.text-danger { color: #c94545; }
+.attempt-pagination {
+  display: flex;
+  justify-content: center;
+  margin-top: 16px;
 }
 
 /* 答题记录弹窗 */

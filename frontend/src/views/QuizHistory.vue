@@ -80,6 +80,9 @@
                 <el-tag :type="statusType(item.status)" size="small">
                   {{ statusLabel(item.status) }}
                 </el-tag>
+                <el-tag v-if="item.is_practice" type="info" size="small" effect="plain">
+                  自适应练习
+                </el-tag>
                 <span class="question-num">{{ item.question_count }} 题</span>
                 <span class="create-date">{{ item.created_at?.slice(0, 10) }}</span>
               </div>
@@ -130,7 +133,16 @@
                 删除
               </el-button>
               <el-button
-                v-if="item.status === 'processing'"
+                v-if="item.status === 'processing' && item.note_id"
+                size="small"
+                type="primary"
+                plain
+                @click="$router.push('/notes/' + item.note_id)"
+              >
+                查看进度
+              </el-button>
+              <el-button
+                v-if="item.status === 'processing' && !item.note_id"
                 size="small"
                 :loading="true"
                 disabled
@@ -153,6 +165,17 @@
                 </el-tag>
                 <el-button
                   size="small"
+                  type="primary"
+                  plain
+                  :loading="retryingQuizId === item.id"
+                  :disabled="retryingQuizId !== null && retryingQuizId !== item.id"
+                  @click="handleRetryQuiz(item)"
+                >
+                  <el-icon><Refresh /></el-icon>
+                  重试
+                </el-button>
+                <el-button
+                  size="small"
                   type="danger"
                   :loading="deletingQuizId === item.id"
                   :disabled="deletingQuizId !== null && deletingQuizId !== item.id"
@@ -171,18 +194,20 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   ArrowLeft, Document, CircleCheck, TrendCharts, Trophy,
-  Pointer, View, Delete
+  Pointer, View, Delete, Refresh
 } from '@element-plus/icons-vue'
-import { getQuizHistory, cancelQuizGeneration, deleteQuiz } from '@/api'
+import { getQuizHistory, cancelQuizGeneration, deleteQuiz, retryQuiz } from '@/api'
 
 const loading = ref(false)
 const quizList = ref([])
 const cancellingQuizId = ref(null)
 const deletingQuizId = ref(null)
+const retryingQuizId = ref(null)
+let pollTimer = null
 
 const stats = computed(() => {
   const list = quizList.value
@@ -245,6 +270,7 @@ const handleDeleteQuiz = async (item, status) => {
     // 直接从列表中移除该条目
     const idx = quizList.value.findIndex(q => q.id === item.id)
     if (idx !== -1) quizList.value.splice(idx, 1)
+    schedulePoll()
     ElMessage.success('删除成功')
   } catch (e) {
     ElMessage.error(e.response?.data?.detail || '删除失败')
@@ -271,6 +297,7 @@ const handleCancelQuiz = async (item) => {
     // 直接从列表中移除该条目
     const idx = quizList.value.findIndex(q => q.id === item.id)
     if (idx !== -1) quizList.value.splice(idx, 1)
+    schedulePoll()
     ElMessage.success('删除成功')
   } catch (e) {
     ElMessage.error(e.response?.data?.detail || '删除失败')
@@ -279,19 +306,48 @@ const handleCancelQuiz = async (item) => {
   }
 }
 
-const fetchHistory = async () => {
-  loading.value = true
+const fetchHistory = async (silent = false) => {
+  if (!silent) loading.value = true
   try {
     const res = await getQuizHistory()
     quizList.value = res.data
   } catch (e) {
-    ElMessage.error('获取答题历史失败')
+    if (!silent) ElMessage.error('获取答题历史失败')
   } finally {
-    loading.value = false
+    if (!silent) loading.value = false
+  }
+  schedulePoll()
+}
+
+// 有「生成中」的任务时自动轮询刷新，完成后无需手动刷新页面
+const schedulePoll = () => {
+  clearTimeout(pollTimer)
+  pollTimer = null
+  if (!quizList.value.some(q => q.status === 'processing')) return
+  pollTimer = setTimeout(async () => {
+    await fetchHistory(true)
+  }, 5000)
+}
+
+const handleRetryQuiz = async (item) => {
+  retryingQuizId.value = item.id
+  try {
+    await retryQuiz(item.id)
+    ElMessage.success('已重新提交生成任务')
+    await fetchHistory(true)
+  } catch (e) {
+    ElMessage.error(e.response?.data?.detail || '重试失败')
+  } finally {
+    retryingQuizId.value = null
   }
 }
 
-onMounted(fetchHistory)
+onMounted(() => fetchHistory())
+
+onBeforeUnmount(() => {
+  clearTimeout(pollTimer)
+  pollTimer = null
+})
 </script>
 
 <style scoped>

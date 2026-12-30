@@ -1,4 +1,5 @@
 import { createRouter, createWebHistory } from 'vue-router'
+import { ensureAuthReady } from '@/auth'
 
 const routes = [
   {
@@ -71,6 +72,12 @@ const routes = [
     name: 'Register',
     component: () => import('@/views/Register.vue'),
     meta: { guest: true }
+  },
+  {
+    path: '/reset-password',
+    name: 'ResetPassword',
+    component: () => import('@/views/ResetPassword.vue'),
+    meta: { guest: true }
   }
 ]
 
@@ -79,11 +86,12 @@ const router = createRouter({
   routes
 })
 
-router.beforeEach((to, from, next) => {
-  const token = localStorage.getItem('access_token')
-  if (to.meta.requiresAuth && !token) {
+router.beforeEach(async (to, from, next) => {
+  // 首次进入或刷新页面时用 httpOnly Cookie 恢复会话
+  const loggedIn = await ensureAuthReady()
+  if (to.meta.requiresAuth && !loggedIn) {
     next('/login')
-  } else if (to.meta.guest && token) {
+  } else if (to.meta.guest && loggedIn) {
     next('/')
   } else {
     next()

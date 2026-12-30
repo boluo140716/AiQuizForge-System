@@ -26,10 +26,29 @@
         <el-form-item label="邮箱" prop="email">
           <el-input
             v-model="form.email"
-            placeholder="请输入邮箱（可选）"
+            placeholder="请输入邮箱（用于验证和找回密码）"
             :prefix-icon="Message"
             clearable
           />
+        </el-form-item>
+        <el-form-item label="邮箱验证码" prop="email_code">
+          <div class="code-row">
+            <el-input
+              v-model="form.email_code"
+              placeholder="6 位验证码"
+              maxlength="6"
+              :prefix-icon="Message"
+              clearable
+            />
+            <el-button
+              class="code-btn"
+              :disabled="sendingCode || countdown > 0"
+              :loading="sendingCode"
+              @click="handleSendCode"
+            >
+              {{ countdown > 0 ? `${countdown}s 后重发` : '发送验证码' }}
+            </el-button>
+          </div>
         </el-form-item>
         <el-form-item label="密码" prop="password">
           <el-input
@@ -71,7 +90,7 @@
 </template>
 
 <script setup>
-import { reactive, ref } from 'vue'
+import { reactive, ref, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import axios from 'axios'
 import { ElMessage } from 'element-plus'
@@ -80,13 +99,59 @@ import { User, Message, Lock } from '@element-plus/icons-vue'
 const router = useRouter()
 const formRef = ref(null)
 const loading = ref(false)
+const sendingCode = ref(false)
+const countdown = ref(0)
+let countdownTimer = null
 
 const form = reactive({
   username: '',
   email: '',
+  email_code: '',
   password: '',
   password2: ''
 })
+
+const stopCountdown = () => {
+  if (countdownTimer) {
+    clearInterval(countdownTimer)
+    countdownTimer = null
+  }
+}
+
+const startCountdown = (seconds = 60) => {
+  stopCountdown()
+  countdown.value = seconds
+  countdownTimer = setInterval(() => {
+    countdown.value -= 1
+    if (countdown.value <= 0) {
+      countdown.value = 0
+      stopCountdown()
+    }
+  }, 1000)
+}
+
+onUnmounted(stopCountdown)
+
+const handleSendCode = async () => {
+  const email = form.email.trim()
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    ElMessage.warning('请先输入正确的邮箱')
+    return
+  }
+  sendingCode.value = true
+  try {
+    const res = await axios.post('/api/v1/auth/email-code/', {
+      purpose: 'register',
+      email
+    })
+    ElMessage.success(res.data?.detail || '验证码已发送')
+    startCountdown(60)
+  } catch (error) {
+    ElMessage.error(error.response?.data?.detail || '验证码发送失败，请稍后重试')
+  } finally {
+    sendingCode.value = false
+  }
+}
 
 // 自定义校验：确认密码
 const validatePassword2 = (rule, value, callback) => {
@@ -105,7 +170,12 @@ const rules = {
     { min: 3, max: 20, message: '用户名长度在 3-20 个字符', trigger: 'blur' }
   ],
   email: [
+    { required: true, message: '请输入邮箱', trigger: 'blur' },
     { type: 'email', message: '请输入正确的邮箱格式', trigger: 'blur' }
+  ],
+  email_code: [
+    { required: true, message: '请输入邮箱验证码', trigger: 'blur' },
+    { len: 6, message: '验证码为 6 位数字', trigger: 'blur' }
   ],
   password: [
     { required: true, message: '请输入密码', trigger: 'blur' },
@@ -126,12 +196,10 @@ const handleRegister = async () => {
     try {
       const payload = {
         username: form.username,
+        email: form.email.trim(),
+        email_code: form.email_code.trim(),
         password: form.password,
         password2: form.password2
-      }
-      // 只在有值时发送 email
-      if (form.email) {
-        payload.email = form.email
       }
 
       await axios.post('/api/v1/auth/register/', payload)
@@ -139,14 +207,17 @@ const handleRegister = async () => {
       router.push('/login')
     } catch (error) {
       const data = error.response?.data
-      if (data) {
+      if (data?.detail) {
+        ElMessage.error(data.detail)
+      } else if (data) {
         // 处理后端返回的字段错误
         const messages = []
         for (const key in data) {
           const fieldName = {
             username: '用户名',
             password: '密码',
-            email: '邮箱'
+            email: '邮箱',
+            email_code: '邮箱验证码'
           }[key] || key
           const fieldErrors = [].concat(data[key])
           messages.push(`${fieldName}: ${fieldErrors.join(', ')}`)
@@ -354,5 +425,20 @@ const handleRegister = async () => {
   border-radius: 3px;
   padding: 4px 12px;
   box-shadow: 0 0 0 1px var(--qf-line) inset;
+}
+
+.code-row {
+  display: flex;
+  gap: 8px;
+  width: 100%;
+}
+
+.code-row .el-input {
+  flex: 1;
+}
+
+.code-btn {
+  flex-shrink: 0;
+  min-width: 112px;
 }
 </style>

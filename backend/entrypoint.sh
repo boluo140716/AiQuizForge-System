@@ -37,9 +37,11 @@ except Exception:
 done
 echo "Redis is ready!"
 
-# 运行数据库迁移
-echo "Running database migrations..."
-python manage.py migrate --noinput
+# 运行数据库迁移（仅后端容器执行；worker/beat 通过 RUN_MIGRATIONS=false 跳过，避免并发迁移）
+if [ "${RUN_MIGRATIONS:-true}" != "false" ]; then
+    echo "Running database migrations..."
+    python manage.py migrate --noinput
+fi
 
 echo "Starting application..."
 exec "$@"

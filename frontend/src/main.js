@@ -8,17 +8,18 @@ import * as ElementPlusIconsVue from '@element-plus/icons-vue'
 import App from './App.vue'
 import router from './router'
 import axios from 'axios'
+import { clearAccessToken, getAccessToken, refreshAccessToken } from './auth'
 
-// 请求拦截器：自动附加 token
+// 请求拦截器：附加内存中的 access token
 axios.interceptors.request.use(config => {
-  const token = localStorage.getItem('access_token')
+  const token = getAccessToken()
   if (token) {
     config.headers.Authorization = `Bearer ${token}`
   }
   return config
 }, error => Promise.reject(error))
 
-// 响应拦截器：401 时尝试静默刷新 token
+// 响应拦截器：401 时静默刷新 token
 let isRefreshing = false
 let failedQueue = []
 
@@ -33,17 +34,19 @@ const processQueue = (error, token = null) => {
   failedQueue = []
 }
 
-const isRefreshUrl = (url = '') => url.includes('/auth/token/refresh/')
+// 这些接口的 401 属于业务失败（密码错误、验证码错误等），不能触发刷新/跳转
+const isAuthPublicUrl = (url = '') =>
+  url.includes('/auth/token/refresh/') ||
+  url.includes('/auth/login/') ||
+  url.includes('/auth/register/') ||
+  url.includes('/auth/email-code/') ||
+  url.includes('/auth/password-reset/')
 
-// 令牌彻底失效：清空本地令牌并回到登录页（带上过期标记，登录页提示一次）
+// 令牌彻底失效：清空内存令牌并整页回登录页（顺带清空 Pinia 中的旧用户数据）
 const redirectToLogin = () => {
-  localStorage.removeItem('access_token')
-  localStorage.removeItem('refresh_token')
-  delete axios.defaults.headers.common['Authorization']
-  if (router.currentRoute.value.path !== '/login') {
-    router.replace({ path: '/login', query: { expired: '1' } }).catch(() => {
-      window.location.href = '/login?expired=1'
-    })
+  clearAccessToken()
+  if (window.location.pathname !== '/login') {
+    window.location.replace('/login?expired=1')
   }
 }
 
@@ -53,8 +56,7 @@ axios.interceptors.response.use(
     const originalRequest = error.config || {}
     const status = error.response?.status
 
-    // 刷新令牌接口自身 401 时不能再进刷新流程，否则会排队等待自己而死锁
-    if (status === 401 && !isRefreshUrl(originalRequest.url) && !originalRequest._retry) {
+    if (status === 401 && !isAuthPublicUrl(originalRequest.url) && !originalRequest._retry) {
       if (isRefreshing) {
         // 已有刷新在途：排队，等新令牌后重放
         return new Promise((resolve, reject) => {
@@ -69,24 +71,8 @@ axios.interceptors.response.use(
       originalRequest._retry = true
       isRefreshing = true
 
-      const refreshToken = localStorage.getItem('refresh_token')
-      if (!refreshToken) {
-        isRefreshing = false
-        processQueue(error, null)
-        redirectToLogin()
-        return Promise.reject(error)
-      }
-
       try {
-        const res = await axios.post('/api/v1/auth/token/refresh/', {
-          refresh: refreshToken
-        })
-        const newAccess = res.data.access
-        localStorage.setItem('access_token', newAccess)
-        if (res.data.refresh) {
-          localStorage.setItem('refresh_token', res.data.refresh)
-        }
-        axios.defaults.headers.common['Authorization'] = `Bearer ${newAccess}`
+        const newAccess = await refreshAccessToken()
         originalRequest.headers = originalRequest.headers || {}
         originalRequest.headers.Authorization = `Bearer ${newAccess}`
         processQueue(null, newAccess)

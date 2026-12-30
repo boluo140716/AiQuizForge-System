@@ -1,5 +1,5 @@
 from pydantic import BaseModel, Field, field_validator, model_validator
-from typing import List, Literal
+from typing import List, Literal, Optional
 from question_types import VALID_QUESTION_TYPES, validate_answer
 
 class QuizRequest(BaseModel):  # 生成题目请求模型
@@ -9,6 +9,18 @@ class QuizRequest(BaseModel):  # 生成题目请求模型
     question_types: List[Literal["single", "multiple", "true_false"]] = Field(
         default_factory=lambda: ["single"],
         description="可选：本题要生成的题型集合，按轮询分配；为空时默认单选",
+    )
+    type_plan: List[Literal["single", "multiple", "true_false"]] = Field(
+        default_factory=list,
+        description="可选：逐题题型安排，长度等于 count 时按此精确分配（如 5 单选 + 2 多选 + 1 判断）",
+    )
+    exclude_stems: List[str] = Field(
+        default_factory=list,
+        description="可选：该笔记已出过的题干，本次生成应避开",
+    )
+    progress_quiz_id: Optional[int] = Field(
+        default=None,
+        description="可选：生成过程中向该测验 ID 的 SSE 频道发布已生成题数进度",
     )
 
 class QuestionItem(BaseModel):  # 选择题项模型
@@ -80,3 +92,13 @@ class AssignKPOutput(BaseModel):
 
 class AssignKPResponse(BaseModel):
     labels: List[str] = Field(default_factory=list)
+
+
+class JudgeItem(BaseModel):
+    index: int = Field(..., ge=1, description="题目编号（从 1 开始）")
+    ok: bool = Field(..., description="是否通过复核")
+    reason: str = Field(default="", description="理由")
+
+
+class JudgeOutput(BaseModel):
+    reviews: List[JudgeItem] = Field(default_factory=list, description="逐题复核结果")

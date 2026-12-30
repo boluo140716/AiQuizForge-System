@@ -19,6 +19,16 @@ class NotebookTests(BaseAPITestCase):
         results = response.data.get('results', response.data)
         self.assertEqual(len(results),0)
 
+    def test_recreate_same_name_after_soft_delete(self):
+        """删除笔记本后可以重新创建同名笔记本（软删除行不应触发唯一冲突）"""
+        nb = Notebook.objects.create(name='高数', user=self.user)
+        r = self.client.delete(f'/api/v1/notebooks/{nb.id}/')
+        self.assertEqual(r.status_code, 204)
+        r = self.client.post('/api/v1/notebooks/', {'name': '高数'}, format='json')
+        self.assertEqual(r.status_code, 201)
+        self.assertTrue(Notebook.objects.filter(user=self.user, name='高数').exists())
+        self.assertEqual(Notebook.all_objects.filter(user=self.user, name='高数').count(), 2)
+
 class NoteTests(BaseAPITestCase):
     def setUp(self):
         super().setUp()
@@ -57,3 +67,25 @@ class NoteTests(BaseAPITestCase):
         # 尝试获取不是我创建的笔记详情，应返回404
         response = other_client.get(f'/api/v1/notes/{note.id}/')
         self.assertEqual(response.status_code, 404)
+
+    def test_cannot_create_note_in_others_notebook(self):
+        """不能把他人的笔记本 id 填进自己的笔记（越权防护）"""
+        other_nb = Notebook.objects.create(name='他人本', user=self.other_user)
+        r = self.client.post('/api/v1/notes/', {
+            'title': '越权笔记', 'content_md': '正文', 'notebook': other_nb.id
+        }, format='json')
+        self.assertEqual(r.status_code, 400)
+        self.assertFalse(Note.all_objects.filter(title='越权笔记').exists())
+
+    def test_cannot_move_note_into_others_notebook(self):
+        """不能把已有笔记 PATCH 到他人的笔记本"""
+        own_note = Note.objects.create(
+            title='我的笔记', content_md='正文', content_plain='正文',
+            notebook=self.notebook, user=self.user,
+        )
+        other_nb = Notebook.objects.create(name='他人本', user=self.other_user)
+        r = self.client.patch(f'/api/v1/notes/{own_note.id}/',
+                              {'notebook': other_nb.id}, format='json')
+        self.assertEqual(r.status_code, 400)
+        own_note.refresh_from_db()
+        self.assertEqual(own_note.notebook_id, self.notebook.id)

@@ -1,18 +1,42 @@
+x-backend-env: &backend-env
+  SECRET_KEY: ${SECRET_KEY:?SECRET_KEY is required, see .env.example}
+  DEBUG: ${DEBUG:-false}
+  ALLOWED_HOSTS: ${ALLOWED_HOSTS:-localhost,127.0.0.1,backend}
+  CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
+  AUTH_COOKIE_SECURE: ${AUTH_COOKIE_SECURE:-false}
+  DB_NAME: ${DB_NAME:-quizforge_db}
+  DB_USER: ${DB_USER:-root}
+  DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required, see .env.example}
+  DB_HOST: db
+  DB_PORT: 3306
+  REDIS_HOST: redis
+  REDIS_PORT: 6379
+  REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD is required, see .env.example}
+  AI_SERVICE_URL: http://ai-service:8001
+  AI_SERVICE_TOKEN: ${AI_SERVICE_TOKEN:?AI_SERVICE_TOKEN is required, see .env.example}
+  EMAIL_BACKEND: ${EMAIL_BACKEND:-django.core.mail.backends.console.EmailBackend}
+  EMAIL_HOST: ${EMAIL_HOST:-}
+  EMAIL_PORT: ${EMAIL_PORT:-587}
+  EMAIL_USE_TLS: ${EMAIL_USE_TLS:-true}
+  EMAIL_HOST_USER: ${EMAIL_HOST_USER:-}
+  EMAIL_HOST_PASSWORD: ${EMAIL_HOST_PASSWORD:-}
+  DEFAULT_FROM_EMAIL: "${DEFAULT_FROM_EMAIL:-QuizForge <no-reply@quizforge.local>}"
+
 services:
   # ========== MySQL 数据库 ==========
   db:
     image: mysql:8.0
     container_name: quizforge-db
     environment:
-      MYSQL_ROOT_PASSWORD: root
-      MYSQL_DATABASE: quizforge_db
+      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required, see .env.example}
+      MYSQL_DATABASE: ${DB_NAME:-quizforge_db}
     ports:
       - "3307:3306"   # 宿主机 3306 可能被本地 MySQL 占用，故映射到 3307；容器间仍用 db:3306
     volumes:
       - mysql_data:/var/lib/mysql
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-proot"]
+      test: ["CMD-SHELL", "mysqladmin ping -h localhost -uroot -p$$MYSQL_ROOT_PASSWORD"]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -22,14 +46,14 @@ services:
   redis:
     image: redis:7-alpine
     container_name: quizforge-redis
-    command: redis-server --requirepass 123456 --appendonly yes
+    command: redis-server --requirepass ${REDIS_PASSWORD:?REDIS_PASSWORD is required, see .env.example} --appendonly yes
     ports:
       - "6379:6379"
     volumes:
       - redis_data:/data
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "redis-cli", "-a", "123456", "ping"]
+      test: ["CMD-SHELL", "redis-cli -a '${REDIS_PASSWORD:?}' ping | grep PONG"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -38,18 +62,7 @@ services:
   backend:
     build: ./backend
     container_name: quizforge-backend
-    environment:
-      - SECRET_KEY=django-insecure-docker-change-in-production
-      - DB_NAME=quizforge_db
-      - DB_USER=root
-      - DB_PASSWORD=root
-      - DB_HOST=db
-      - DB_PORT=3306
-      - REDIS_HOST=redis
-      - REDIS_PORT=6379
-      - REDIS_PASSWORD=123456
-      - AI_SERVICE_URL=http://ai-service:8001
-      - AI_SERVICE_TOKEN=quizforge-internal-secret-token-2026
+    environment: *backend-env
     ports:
       - "8000:8000"
     volumes:
@@ -59,6 +72,12 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
     restart: unless-stopped
 
   # ========== Celery 异步任务 Worker ==========
@@ -68,23 +87,16 @@ services:
     container_name: quizforge-celery
     command: celery -A config worker -l info
     environment:
-      - SECRET_KEY=django-insecure-docker-change-in-production
-      - DB_NAME=quizforge_db
-      - DB_USER=root
-      - DB_PASSWORD=root
-      - DB_HOST=db
-      - DB_PORT=3306
-      - REDIS_HOST=redis
-      - REDIS_PORT=6379
-      - REDIS_PASSWORD=123456
-      - AI_SERVICE_URL=http://ai-service:8001
-      - AI_SERVICE_TOKEN=quizforge-internal-secret-token-2026
+      <<: *backend-env
+      RUN_MIGRATIONS: "false"
     volumes:
       - media_data:/app/media
     depends_on:
       db:
         condition: service_healthy
       redis:
+        condition: service_healthy
+      backend:
         condition: service_healthy
     restart: unless-stopped
 
@@ -95,21 +107,14 @@ services:
     container_name: quizforge-beat
     command: celery -A config beat -l info
     environment:
-      - SECRET_KEY=django-insecure-docker-change-in-production
-      - DB_NAME=quizforge_db
-      - DB_USER=root
-      - DB_PASSWORD=root
-      - DB_HOST=db
-      - DB_PORT=3306
-      - REDIS_HOST=redis
-      - REDIS_PORT=6379
-      - REDIS_PASSWORD=123456
-      - AI_SERVICE_URL=http://ai-service:8001
-      - AI_SERVICE_TOKEN=quizforge-internal-secret-token-2026
+      <<: *backend-env
+      RUN_MIGRATIONS: "false"
     depends_on:
       db:
         condition: service_healthy
       redis:
+        condition: service_healthy
+      backend:
         condition: service_healthy
     restart: unless-stopped
 
@@ -121,7 +126,7 @@ services:
       - ./ai_service/.env
     environment:
       # 容器内访问 Redis（带密码，db 2；与 Django 的 db0/db1 隔离）
-      - REDIS_URL=redis://:123456@redis:6379/2
+      - REDIS_URL=redis://:${REDIS_PASSWORD:?REDIS_PASSWORD is required}@redis:6379/2
     ports:
       - "8001:8001"
     depends_on:
@@ -160,7 +165,7 @@ services:
     profiles: ["monitoring"]
     environment:
       - GF_SECURITY_ADMIN_USER=admin
-      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:-admin}
     volumes:
       - grafana_data:/var/lib/grafana
       - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro

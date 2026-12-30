@@ -170,6 +170,7 @@ def build_prompt(
     total_chunks: int = 1,
     knowledge_points: list[str] | None = None,
     type_plan: list[str] | None = None,
+    exclude_stems: list[str] | None = None,
 ) -> str:
     chunk_hint = ""
     if total_chunks > 1:
@@ -183,6 +184,18 @@ def build_prompt(
             f"本题库包含以下知识点：{kp_list}。\n"
             f"请为每道题标注它考察的知识点，写入 kp 字段；优先使用上面列表中的名称。\n"
         )
+
+    exclude_hint = ""
+    if exclude_stems:
+        # 只放题干摘要，控制提示词长度；要求换角度、换考点，避免老题重出
+        lines = [f"- {s.strip()[:60]}" for s in exclude_stems if s and s.strip()][:40]
+        if lines:
+            exclude_hint = (
+                "\n## 避免与已有题目重复\n"
+                "以下题目已经出过，本次不得再出题干相同或考点完全一致的题，请换角度、换知识点出题：\n"
+                + "\n".join(lines)
+                + "\n"
+            )
 
     plan = list(type_plan) if type_plan else []
     plan = (plan + ["single"] * count)[:count]
@@ -203,7 +216,7 @@ def build_prompt(
             "陈述必须能在笔记中找到明确依据，禁止出笔记未提及的内容\n"
         )
 
-    return f"""你是一个专业的出题助手。请根据以下笔记内容，生成 {count} 道{type_desc}。{chunk_hint}{kp_hint}{type_hint}
+    return f"""你是一个专业的出题助手。请根据以下笔记内容，生成 {count} 道{type_desc}。{chunk_hint}{kp_hint}{exclude_hint}{type_hint}
 
 ## 出题原则
 

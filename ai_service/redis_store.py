@@ -6,6 +6,7 @@
 降级策略：若 Redis 不可用（例如本机没启动 Redis），自动降级为进程内存，仅保证
 本地开发/演示能跑；此时多副本下缓存与限流会失效——所以正式部署必须提供 Redis。
 """
+import json
 import logging
 import time
 import uuid
@@ -56,6 +57,19 @@ async def _get_client():
             logger.warning("Redis 不可用，降级为进程内存（多副本下缓存/限流将不共享）：%s", e)
 
     return _client if _redis_ok else None
+
+
+async def publish_progress(quiz_id: int, payload: dict) -> None:
+    """把出题进度发布到 Django 的 SSE 频道（与 backend/notes/progress.py 同库同 key）。"""
+    client = await _get_client()
+    if client is None:
+        return
+    data = json.dumps(payload, ensure_ascii=False)
+    try:
+        await client.set(f"quiz:{quiz_id}:state", data, ex=3600)
+        await client.publish(f"quiz:{quiz_id}:progress", data)
+    except Exception as e:
+        logger.warning("AI 服务发布进度失败 quiz=%s: %s", quiz_id, e)
 
 
 async def cache_get(key: str) -> Optional[str]:

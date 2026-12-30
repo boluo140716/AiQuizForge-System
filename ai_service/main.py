@@ -114,7 +114,8 @@ async def generate_quiz(
 
     try:
         questions_data = await generate_quiz_questions(
-            req.content, req.count, req.knowledge_points, req.question_types
+            req.content, req.count, req.knowledge_points, req.question_types,
+            req.exclude_stems, type_plan=req.type_plan, progress_quiz_id=req.progress_quiz_id,
         )
     except Exception as e:
         logger.error(f"生成题目失败: {e}", exc_info=True)

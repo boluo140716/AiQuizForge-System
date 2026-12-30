@@ -11,6 +11,12 @@
         <h2>测验答题</h2>
       </div>
       <div class="quiz-info">
+        <span v-if="!submitted && questions.length > 0" class="score-rule">
+          共 {{ questions.length }} 题 · 每题 1 分
+        </span>
+        <el-button v-if="!submitted && questions.length > 0" size="small" @click="openManage">
+          管理题目
+        </el-button>
         <el-tag type="info">第 {{ currentIndex + 1 }} / {{ questions.length }} 题</el-tag>
       </div>
     </div>
@@ -22,10 +28,39 @@
 
     <!-- 答题卡片 -->
     <div v-else-if="!submitted && questions.length > 0" class="quiz-content">
+      <el-collapse v-if="adaptiveMeta.selection?.length" class="adaptive-basis">
+        <el-collapse-item name="basis">
+          <template #title>
+            <span>本次组卷依据 · {{ adaptiveMeta.strategy?.focus_label || '综合均衡' }}（{{ adaptiveMeta.selection.length }} 题）</span>
+          </template>
+          <div v-if="adaptiveMeta.covered_kps?.length" class="basis-covered">
+            <span class="basis-covered-title">覆盖知识点：</span>
+            <span v-for="kp in adaptiveMeta.covered_kps" :key="kp.kp_id" class="basis-kp">
+              {{ kp.kp_name }}：{{ (kp.mastery * 100).toFixed(0) }}%{{ kp.observed ? '' : '（冷启动）' }}
+            </span>
+          </div>
+          <div v-for="item in adaptiveMeta.selection" :key="item.question_id" class="basis-item">
+            <div class="basis-line">
+              <span class="basis-stem">{{ item.stem }}</span>
+              <span class="basis-score">选题分 {{ item.score }}</span>
+              <el-tag v-for="reason in item.reasons" :key="reason" size="small" type="info" effect="plain">
+                {{ reason }}
+              </el-tag>
+            </div>
+            <div class="basis-kps">
+              <span v-for="kp in item.kp_details" :key="kp.kp_id" class="basis-kp">
+                {{ kp.kp_name }}：{{ (kp.mastery * 100).toFixed(0) }}%{{ kp.observed ? '' : '（冷启动）' }}
+              </span>
+            </div>
+          </div>
+        </el-collapse-item>
+      </el-collapse>
       <el-card class="question-card">
         <div class="question-header">
           <el-tag type="warning" size="small">{{ typeLabel(currentQuestion.question_type) }}</el-tag>
-          <span v-if="currentQuestion.question_type === 'multiple'" class="question-hint">可多选，全部选对才得分</span>
+          <span v-if="currentQuestion.question_type === 'multiple'" class="question-hint">
+            可多选，全部选对得 1 分，漏选或错选不得分
+          </span>
           <span class="question-id">#{{ currentIndex + 1 }}</span>
         </div>
         <h3 class="question-stem">{{ currentQuestion.stem }}</h3>
@@ -70,7 +105,7 @@
         <el-button
           v-else
           type="success"
-          :disabled="answeredCount < questions.length"
+          :loading="submitting"
           @click="submitQuiz"
         >
           提交答案
@@ -101,7 +136,39 @@
           </div>
           <div class="result-info">
             <h3>答题完成！</h3>
-            <p class="correct-rate">正确率：{{ (result.correct_rate * 100).toFixed(0) }}%</p>
+            <p class="correct-rate">
+              正确率：{{ (result.correct_rate * 100).toFixed(1) }}%
+              <span v-if="result.duration_seconds" class="duration-text"> · 用时 {{ formatDuration(result.duration_seconds) }}</span>
+            </p>
+            <p v-if="result.breakdown && result.breakdown.partial_score > result.score" class="partial-tip">
+              多选漏选参考部分得分：{{ result.breakdown.partial_score }}（主分与知识追踪仍按严格全对计）
+            </p>
+          </div>
+        </div>
+
+        <div v-if="result.breakdown && result.breakdown.by_type" class="breakdown-panel">
+          <div class="breakdown-title">分项统计</div>
+          <div class="breakdown-row">
+            <span v-for="(stat, type) in result.breakdown.by_type" :key="type" class="breakdown-chip">
+              {{ typeLabel(type) }} {{ stat.correct }}/{{ stat.total }} 正确
+              <template v-if="stat.partial_score > stat.score"> · 参考部分得分 {{ stat.partial_score }}</template>
+            </span>
+          </div>
+          <div v-if="Object.keys(result.breakdown.error_types || {}).length" class="breakdown-row">
+            <span class="breakdown-title">错因分布</span>
+            <span v-for="(count, err) in result.breakdown.error_types" :key="err" class="breakdown-chip">
+              {{ errorLabel(err) }} × {{ count }}
+            </span>
+          </div>
+        </div>
+
+        <div v-if="result.mastery_changes && result.mastery_changes.length" class="breakdown-panel">
+          <div class="breakdown-title">本次知识点掌握度变化</div>
+          <div class="breakdown-row">
+            <span v-for="m in result.mastery_changes" :key="m.kp_id" class="breakdown-chip">
+              {{ m.kp_name || ('知识点 ' + m.kp_id) }}：{{ (m.before * 100).toFixed(1) }}% → {{ (m.after * 100).toFixed(1) }}%
+              <strong :class="m.delta >= 0 ? 'delta-up' : 'delta-down'">（{{ deltaLabel(m.delta) }}）</strong>
+            </span>
           </div>
         </div>
 
@@ -119,6 +186,9 @@
               <el-tag :type="item.is_right ? 'success' : 'danger'" size="small">
                 {{ item.is_right ? '正确' : '错误' }}
               </el-tag>
+              <el-tag v-if="!item.is_right && item.error_type" type="info" size="small">
+                {{ errorLabel(item.error_type) }}
+              </el-tag>
               <span class="review-num">第 {{ idx + 1 }} 题</span>
             </div>
             <p class="review-stem">{{ item.stem }}</p>
@@ -134,6 +204,10 @@
                 <el-icon v-else-if="includesLetter(item.selected, optionLetters[oi]) && !item.is_right"><Close /></el-icon>
               </div>
             </div>
+            <div class="answer-compare">
+              <span>你的答案：<strong :class="item.is_right ? 'text-success' : 'text-danger'">{{ item.selected || '未作答' }}</strong></span>
+              <span>正确答案：<strong class="text-success">{{ item.correct }}</strong></span>
+            </div>
             <div v-if="item.explanation" class="review-explanation">
               <el-icon><InfoFilled /></el-icon>
               解析：{{ item.explanation }}
@@ -148,6 +222,66 @@
         </div>
       </el-card>
     </div>
+
+    <!-- 题目管理：修正 AI 出题错误或删除单题 -->
+    <el-dialog v-model="manageVisible" title="管理题目" width="720px">
+      <div v-loading="manageLoading" class="manage-body">
+        <el-empty v-if="!manageLoading && manageQuestions.length === 0" description="暂无题目" />
+        <div v-for="(q, idx) in manageQuestions" :key="q.id" class="manage-item">
+          <div class="manage-main">
+            <div class="manage-meta">
+              <el-tag size="small" type="warning">{{ typeLabel(q.question_type) }}</el-tag>
+              <span class="manage-idx">第 {{ idx + 1 }} 题</span>
+            </div>
+            <p class="manage-stem">{{ q.stem }}</p>
+            <p class="manage-answer">
+              答案：{{ q.answer }}
+              <span v-if="q.explanation" class="manage-explanation">解析：{{ q.explanation }}</span>
+            </p>
+          </div>
+          <div class="manage-actions">
+            <el-button size="small" @click="openEditQuestion(q)">编辑</el-button>
+            <el-button
+              size="small"
+              type="danger"
+              :disabled="manageQuestions.length <= 1"
+              :loading="deletingQuestionId === q.id"
+              @click="handleDeleteQuestion(q)"
+            >
+              删除
+            </el-button>
+          </div>
+        </div>
+      </div>
+    </el-dialog>
+
+    <el-dialog v-model="editVisible" title="编辑题目" width="620px">
+      <el-form label-position="top">
+        <el-form-item label="题型">
+          <el-select v-model="editForm.question_type" style="width: 180px" @change="onEditTypeChange">
+            <el-option label="单选题" value="single" />
+            <el-option label="多选题" value="multiple" />
+            <el-option label="判断题" value="true_false" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="题干">
+          <el-input v-model="editForm.stem" type="textarea" :rows="3" />
+        </el-form-item>
+        <el-form-item label="选项（每行一个，判断题两行；单选/多选四行）">
+          <el-input v-model="editForm.optionsText" type="textarea" :rows="4" />
+        </el-form-item>
+        <el-form-item label="答案（单选填 A-D，多选填 2~3 个字母如 ABD，判断填 A 或 B）">
+          <el-input v-model="editForm.answer" style="width: 160px" />
+        </el-form-item>
+        <el-form-item label="解析">
+          <el-input v-model="editForm.explanation" type="textarea" :rows="3" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="editVisible = false">取消</el-button>
+        <el-button type="primary" :loading="savingQuestion" @click="saveQuestion">保存</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -158,7 +292,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   ArrowLeft, ArrowRight, Loading, Check, Close, InfoFilled
 } from '@element-plus/icons-vue'
-import { getQuizQuestions, submitQuizAnswers, generateAdaptiveQuiz } from '@/api'
+import { getQuizQuestions, submitQuizAnswers, generateAdaptiveQuiz, getAdaptiveStrategy, getManageQuestions, updateQuestion, deleteQuestion } from '@/api'
 
 const route = useRoute()
 const router = useRouter()
@@ -172,6 +306,27 @@ const currentIndex = ref(0)
 const submitted = ref(false)
 const result = ref(null)
 const submitKey = ref('')
+const adaptiveMeta = ref({ strategy: null, selection: [], covered_kps: [] })
+const loadAdaptiveMeta = async () => {
+  try {
+    adaptiveMeta.value = JSON.parse(
+      sessionStorage.getItem(`qf_adaptive_meta_${quizId.value}`) || '{}'
+    ) || {}
+  } catch (e) {
+    adaptiveMeta.value = {}
+  }
+  // 会话缓存失效（刷新页/换设备）时，从服务端策略留痕恢复组卷依据
+  if (!adaptiveMeta.value.selection?.length) {
+    try {
+      const res = await getAdaptiveStrategy(quizId.value)
+      adaptiveMeta.value = {
+        strategy: res.data,
+        selection: res.data.selection || [],
+        covered_kps: res.data.covered_kps || [],
+      }
+    } catch (e) { /* 非自适应练习卷无留痕，忽略 */ }
+  }
+}
 
 const currentQuestion = computed(() => questions.value[currentIndex.value] || {})
 const answeredQuestions = computed(() => {
@@ -187,7 +342,19 @@ const answeredCount = computed(() => answeredQuestions.value.size)
 
 const optionLetters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('')
 const TYPE_LABELS = { single: '单选题', multiple: '多选题', true_false: '判断题' }
+const ERROR_LABELS = {
+  blank: '未作答', missing: '漏选（无错选）', extra: '漏选且多选',
+  wrong: '多选错项', incorrect: '答案错误',
+}
 const typeLabel = (t) => TYPE_LABELS[t] || '单选题'
+const errorLabel = (e) => ERROR_LABELS[e] || '答案错误'
+const formatDuration = (seconds) => {
+  const s = Math.max(0, Math.round(seconds || 0))
+  const mm = String(Math.floor(s / 60)).padStart(2, '0')
+  const ss = String(s % 60).padStart(2, '0')
+  return `${mm}:${ss}`
+}
+const deltaLabel = (delta) => `${delta >= 0 ? '+' : ''}${(delta * 100).toFixed(1)}%`
 const includesLetter = (answer, letter) => !!answer && String(answer).toUpperCase().includes(letter)
 
 const scoreClass = computed(() => {
@@ -198,15 +365,65 @@ const scoreClass = computed(() => {
   return 'needs-improvement'
 })
 
+// 未提交的作答暂存到 localStorage：刷新或误关页面后可恢复
+const answersKey = computed(() => `qf_quiz_answers_${quizId.value}`)
+const startKey = computed(() => `qf_quiz_start_${quizId.value}`)
+const clearSavedAnswers = () => {
+  try {
+    localStorage.removeItem(answersKey.value)
+    localStorage.removeItem(startKey.value)
+  } catch (e) { /* ignore */ }
+}
+const ensureStartAt = () => {
+  try {
+    if (!localStorage.getItem(startKey.value)) {
+      localStorage.setItem(startKey.value, String(Date.now()))
+    }
+  } catch (e) { /* ignore */ }
+}
+const elapsedSeconds = () => {
+  try {
+    const start = Number(localStorage.getItem(startKey.value))
+    if (start > 0) return Math.min(86400, Math.max(0, Math.round((Date.now() - start) / 1000)))
+  } catch (e) { /* ignore */ }
+  return 0
+}
+const restoreSavedAnswers = () => {
+  let saved = null
+  try {
+    saved = JSON.parse(localStorage.getItem(answersKey.value) || 'null')
+  } catch (e) { saved = null }
+  if (!saved || typeof saved !== 'object') return
+  questions.value.forEach(q => {
+    const v = saved[q.id]
+    if (typeof v === 'string' && v) selectedAnswers.value[q.id] = v
+  })
+}
+const persistAnswers = () => {
+  if (submitted.value || loading.value) return
+  try {
+    const data = {}
+    questions.value.forEach(q => {
+      if (selectedAnswers.value[q.id]) data[q.id] = selectedAnswers.value[q.id]
+    })
+    if (Object.keys(data).length) localStorage.setItem(answersKey.value, JSON.stringify(data))
+    else localStorage.removeItem(answersKey.value)
+  } catch (e) { /* ignore */ }
+}
+watch(selectedAnswers, persistAnswers, { deep: true })
+
 const fetchQuestions = async () => {
   loading.value = true
+  await loadAdaptiveMeta()
   try {
     const res = await getQuizQuestions(quizId.value)
     questions.value = res.data
-    // 初始化答案对象
+    // 初始化答案对象，再恢复本地暂存的未提交作答与计时起点
     questions.value.forEach(q => {
       selectedAnswers.value[q.id] = null
     })
+    restoreSavedAnswers()
+    ensureStartAt()
   } catch (e) {
     ElMessage.error('获取题目失败，请稍后重试')
     setTimeout(() => router.back(), 1500)
@@ -249,9 +466,18 @@ const goToQuestion = (idx) => {
 }
 
 const submitQuiz = async () => {
-  if (answeredCount.value < questions.value.length) {
-    ElMessage.warning('请完成所有题目后再提交')
-    return
+  if (submitting.value) return
+  const unanswered = questions.value.length - answeredCount.value
+  if (unanswered > 0) {
+    try {
+      await ElMessageBox.confirm(
+        `还有 ${unanswered} 题未作答，未作答的题目将按答错计分（计入错题本与知识点掌握度），确定提交吗？`,
+        '未答完就提交',
+        { confirmButtonText: '仍然提交', cancelButtonText: '继续答题', type: 'warning' }
+      )
+    } catch {
+      return
+    }
   }
 
   submitting.value = true
@@ -260,16 +486,17 @@ const submitQuiz = async () => {
     submitKey.value = crypto.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}`
   }
   try {
-    const answers = Object.entries(selectedAnswers.value)
-      .filter(([_, selected]) => Boolean(selected))
-      .map(([questionId, selected]) => ({
-        question_id: parseInt(questionId),
-        selected
-      }))
+    // 未作答的题以空串提交，后端按答错处理并保留在答题详情里
+    const answers = questions.value.map(q => ({
+      question_id: q.id,
+      selected: selectedAnswers.value[q.id] || ''
+    }))
 
-    const res = await submitQuizAnswers(quizId.value, answers, submitKey.value)
+    const duration = elapsedSeconds()
+    const res = await submitQuizAnswers(quizId.value, answers, submitKey.value, duration)
     result.value = res.data
     submitted.value = true
+    clearSavedAnswers()
     ElMessage.success('提交成功')
   } catch (e) {
     ElMessage.error('提交失败，请重试')
@@ -294,6 +521,7 @@ const retrySameQuiz = async () => {
   submitted.value = false
   result.value = null
   submitKey.value = ''
+  clearSavedAnswers()
   selectedAnswers.value = {}
   questions.value.forEach(q => {
     selectedAnswers.value[q.id] = null
@@ -305,13 +533,166 @@ const retrySameQuiz = async () => {
 const retryAdaptive = async () => {
   if (retrying.value) return
   retrying.value = true
+  const idemKey = crypto.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}`
   try {
-    const res = await generateAdaptiveQuiz({ count: questions.value.length || 5 })
-    router.push('/quiz/' + res.data.practice_quiz_id)
+    let scope = {}
+    try {
+      scope = JSON.parse(sessionStorage.getItem(`qf_adaptive_scope_${quizId.value}`) || '{}')
+    } catch (e) { /* ignore */ }
+    const payload = {
+      count: scope.count || questions.value.length || 5,
+      focus: scope.focus || 'balanced',
+    }
+    if (scope.notebook_id) payload.notebook_id = scope.notebook_id
+    if (scope.note_id) payload.note_id = scope.note_id
+    if (scope.question_types?.length) payload.question_types = scope.question_types
+    const res = await generateAdaptiveQuiz(payload, idemKey)
+    const practiceId = res.data.practice_quiz_id
+    try {
+      sessionStorage.setItem(`qf_adaptive_scope_${practiceId}`, JSON.stringify({
+        count: payload.count,
+        focus: res.data.focus || payload.focus,
+        question_types: res.data.question_types || [],
+        note_id: res.data.note_id || null,
+        notebook_id: res.data.notebook_id || null,
+      }))
+      if (res.data.strategy || res.data.selection?.length) {
+        sessionStorage.setItem(`qf_adaptive_meta_${practiceId}`, JSON.stringify({
+          strategy: res.data.strategy,
+          selection: res.data.selection || [],
+          covered_kps: res.data.covered_kps || [],
+          warnings: res.data.warnings || [],
+        }))
+      }
+    } catch (e) { /* ignore */ }
+    if (res.data.insufficient && res.data.warnings?.length) {
+      ElMessage.warning(res.data.warnings[0])
+    }
+    router.push('/quiz/' + practiceId)
   } catch (e) {
     ElMessage.error(e.response?.data?.detail || '生成练习卷失败')
   } finally {
     retrying.value = false
+  }
+}
+
+// ===== 题目管理（修正 AI 错题 / 单题删除） =====
+const manageVisible = ref(false)
+const manageLoading = ref(false)
+const manageQuestions = ref([])
+const editVisible = ref(false)
+const savingQuestion = ref(false)
+const deletingQuestionId = ref(null)
+const editForm = ref({
+  id: null, question_type: 'single', stem: '', optionsText: '', answer: '', explanation: ''
+})
+
+const loadManageQuestions = async () => {
+  manageLoading.value = true
+  try {
+    const res = await getManageQuestions(quizId.value)
+    manageQuestions.value = res.data
+  } catch (e) {
+    ElMessage.error(e.response?.data?.detail || '获取题目失败')
+  } finally {
+    manageLoading.value = false
+  }
+}
+
+const openManage = async () => {
+  manageVisible.value = true
+  await loadManageQuestions()
+}
+
+// 编辑/删除后同步答题页题目，清理已失效的作答选择
+const reloadQuestionList = async () => {
+  const res = await getQuizQuestions(quizId.value)
+  questions.value = res.data
+  const ids = new Set(questions.value.map(q => q.id))
+  Object.keys(selectedAnswers.value).forEach(k => {
+    if (!ids.has(Number(k))) delete selectedAnswers.value[k]
+  })
+  questions.value.forEach(q => {
+    if (!(q.id in selectedAnswers.value)) selectedAnswers.value[q.id] = null
+  })
+  if (currentIndex.value >= questions.value.length) {
+    currentIndex.value = Math.max(0, questions.value.length - 1)
+  }
+}
+
+const openEditQuestion = (q) => {
+  editForm.value = {
+    id: q.id,
+    question_type: q.question_type || 'single',
+    stem: q.stem || '',
+    optionsText: (q.options || []).join('\n'),
+    answer: q.answer || '',
+    explanation: q.explanation || ''
+  }
+  editVisible.value = true
+}
+
+const onEditTypeChange = (t) => {
+  const lines = editForm.value.optionsText.split('\n').filter(x => x.trim())
+  if (t === 'true_false') {
+    editForm.value.optionsText = '正确\n错误'
+  } else {
+    const base = lines.slice(0, 4)
+    while (base.length < 4) base.push('')
+    editForm.value.optionsText = base.join('\n')
+  }
+}
+
+const saveQuestion = async () => {
+  if (!editForm.value.stem.trim()) {
+    ElMessage.warning('题干不能为空')
+    return
+  }
+  const options = editForm.value.optionsText.split('\n').map(x => x.trim()).filter(Boolean)
+  if (!options.length) {
+    ElMessage.warning('选项不能为空')
+    return
+  }
+  savingQuestion.value = true
+  try {
+    await updateQuestion(quizId.value, editForm.value.id, {
+      question_type: editForm.value.question_type,
+      stem: editForm.value.stem,
+      options,
+      answer: editForm.value.answer,
+      explanation: editForm.value.explanation
+    })
+    ElMessage.success('题目已更新')
+    editVisible.value = false
+    await loadManageQuestions()
+    await reloadQuestionList()
+  } catch (e) {
+    const data = e.response?.data
+    const first = data && typeof data === 'object' ? Object.values(data).flat()[0] : null
+    ElMessage.error(String(data?.detail || first || '保存失败'))
+  } finally {
+    savingQuestion.value = false
+  }
+}
+
+const handleDeleteQuestion = async (q) => {
+  try {
+    await ElMessageBox.confirm('确定删除这道题目吗？删除后无法恢复。', '删除题目', {
+      confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning'
+    })
+  } catch {
+    return
+  }
+  deletingQuestionId.value = q.id
+  try {
+    await deleteQuestion(quizId.value, q.id)
+    ElMessage.success('题目已删除')
+    await loadManageQuestions()
+    await reloadQuestionList()
+  } catch (e) {
+    ElMessage.error(e.response?.data?.detail || '删除失败')
+  } finally {
+    deletingQuestionId.value = null
   }
 }
 
@@ -365,6 +746,76 @@ onBeforeRouteLeave((to, from, next) => {
 
 .quiz-info {
   margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.score-rule {
+  font-size: 12px;
+  color: #86868b;
+}
+
+.manage-body {
+  max-height: 60vh;
+  overflow-y: auto;
+}
+
+.manage-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 0;
+  border-bottom: 1px solid #eee;
+}
+
+.manage-item:last-child {
+  border-bottom: none;
+}
+
+.manage-main {
+  min-width: 0;
+  flex: 1;
+}
+
+.manage-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.manage-idx {
+  font-size: 12px;
+  color: #86868b;
+}
+
+.manage-stem {
+  margin: 0 0 6px;
+  font-size: 14px;
+  line-height: 1.55;
+  color: #1d1d1f;
+  word-break: break-word;
+}
+
+.manage-answer {
+  margin: 0;
+  font-size: 12px;
+  color: #515154;
+  line-height: 1.6;
+  word-break: break-word;
+}
+
+.manage-explanation {
+  display: block;
+  color: #86868b;
+}
+
+.manage-actions {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
 }
 
 .loading-wrap {
@@ -587,6 +1038,47 @@ onBeforeRouteLeave((to, from, next) => {
   font-weight: 500;
 }
 
+.partial-tip {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: #6e7a73;
+}
+
+.breakdown-panel {
+  margin-top: 18px;
+  padding: 12px 16px;
+  border-radius: 8px;
+  background: #f6f8f6;
+  border: 1px solid #e2e8e3;
+}
+
+.breakdown-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #1f5c4a;
+  margin-right: 8px;
+}
+
+.breakdown-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: #4a5750;
+}
+
+.breakdown-row + .breakdown-row {
+  margin-top: 8px;
+}
+
+.breakdown-chip {
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: #fff;
+  border: 1px solid #dfe6e0;
+}
+
 .answers-review {
   margin-top: 24px;
 }
@@ -675,6 +1167,21 @@ onBeforeRouteLeave((to, from, next) => {
   color: #86868b;
   margin-top: 2px;
 }
+
+.answer-compare {
+  margin-top: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 20px;
+  font-size: 13px;
+  color: #4a5750;
+}
+
+.text-success { color: #1f7a4c; }
+.text-danger { color: #c94545; }
+.delta-up { color: #1f7a4c; }
+.delta-down { color: #c94545; }
+.duration-text { font-size: 13px; color: #6e7a73; font-weight: 400; }
 
 .result-actions {
   display: flex;
@@ -926,6 +1433,71 @@ onBeforeRouteLeave((to, from, next) => {
 .score-circle {
   border-radius: 2px;
   background: var(--qf-paper);
+}
+
+.adaptive-basis {
+  margin-bottom: 16px;
+}
+
+.adaptive-basis :deep(.el-collapse-item__header) {
+  font-size: 13px;
+  color: #515154;
+}
+
+.basis-covered {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  align-items: center;
+  padding: 4px 0 10px;
+  border-bottom: 1px solid #f0f0f2;
+  margin-bottom: 8px;
+}
+
+.basis-covered-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: #515154;
+}
+
+.basis-item {
+  padding: 10px 0;
+  border-bottom: 1px solid #f0f0f2;
+}
+
+.basis-item:last-child {
+  border-bottom: none;
+}
+
+.basis-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.basis-stem {
+  font-size: 13px;
+  color: #1d1d1f;
+  flex: 1;
+  min-width: 180px;
+}
+
+.basis-score {
+  font-size: 12px;
+  color: #86868b;
+}
+
+.basis-kps {
+  margin-top: 6px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.basis-kp {
+  font-size: 12px;
+  color: #6e6e73;
 }
 
 @media (max-width: 768px) {

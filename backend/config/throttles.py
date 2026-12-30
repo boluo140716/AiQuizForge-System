@@ -14,3 +14,8 @@ class GenerateQuizRateThrottle(SimpleRateThrottle):
             'scope': self.scope,
             'ident': ident,     
         }
+
+
+class AdaptiveQuizRateThrottle(GenerateQuizRateThrottle):
+    """自适应练习组卷单独限流，避免频繁抽题反复写练习卷。"""
+    scope = 'adaptive_quiz'

@@ -62,3 +62,19 @@ class TrashTests(BaseAPITestCase):
         r = self.client.post(f'/api/v1/trash/notes/{other_note.id}/')
         self.assertEqual(r.status_code, 404)
         self.assertTrue(Note.all_objects.filter(id=other_note.id, is_deleted=True).exists())
+
+
+    def test_restore_note_under_deleted_notebook_rejected(self):
+        """所属笔记本仍在回收站时，不能单独恢复其中的笔记"""
+        self.client.delete(f'/api/v1/notebooks/{self.nb.id}/')
+        r = self.client.post(f'/api/v1/trash/notes/{self.note.id}/')
+        self.assertEqual(r.status_code, 400)
+        self.assertFalse(Note.objects.filter(id=self.note.id).exists())
+
+    def test_restore_notebook_name_conflict_rejected(self):
+        """回收站里的笔记本与现有同名笔记本冲突时，给出 400 而不是 500"""
+        self.client.delete(f'/api/v1/notebooks/{self.nb.id}/')
+        Notebook.objects.create(name='回收站本', user=self.user)
+        r = self.client.post(f'/api/v1/trash/notebooks/{self.nb.id}/')
+        self.assertEqual(r.status_code, 400)
+        self.assertTrue(Notebook.all_objects.filter(id=self.nb.id, is_deleted=True).exists())

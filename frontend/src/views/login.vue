@@ -49,6 +49,9 @@
               clearable
             />
           </el-form-item>
+          <div class="auth-extra">
+            <router-link to="/reset-password">忘记密码？</router-link>
+          </div>
           <el-form-item>
             <el-button
               type="primary"
@@ -76,6 +79,7 @@ import { useRoute, useRouter } from 'vue-router'
 import axios from 'axios'
 import { ElMessage } from 'element-plus'
 import { User, Lock } from '@element-plus/icons-vue'
+import { setAccessToken } from '@/auth'
 
 const router = useRouter()
 const route = useRoute()
@@ -117,10 +121,8 @@ const handleLogin = async () => {
         password: form.password
       })
 
-      // 存储令牌
-      localStorage.setItem('access_token', res.data.access)
-      localStorage.setItem('refresh_token', res.data.refresh)
-      axios.defaults.headers.common['Authorization'] = `Bearer ${res.data.access}`
+      // access 只存内存；refresh 由后端写入 httpOnly Cookie
+      setAccessToken(res.data.access)
 
       ElMessage.success('登录成功')
       router.push('/')
@@ -356,6 +358,21 @@ const handleLogin = async () => {
   font-weight: 800;
   letter-spacing: -0.03em;
   color: var(--qf-ink);
+}
+
+.auth-extra {
+  margin: -10px 0 14px;
+  text-align: right;
+  font-size: 12px;
+}
+
+.auth-extra a {
+  color: var(--qf-primary);
+  text-decoration: none;
+}
+
+.auth-extra a:hover {
+  text-decoration: underline;
 }
 
 .auth-sub {

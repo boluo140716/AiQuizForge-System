@@ -14,6 +14,7 @@ class Notebook(models.Model):
     name = models.CharField(max_length=255, verbose_name="笔记本名称")
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="notebooks", verbose_name="用户")
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="创建时间")
+    position = models.IntegerField(default=0, verbose_name="排序位置")
     is_deleted = models.BooleanField(default=False, db_index=True, verbose_name="是否已删除")
     deleted_at = models.DateTimeField(null=True, blank=True, verbose_name="删除时间")
 
@@ -24,8 +25,9 @@ class Notebook(models.Model):
         db_table = "notebooks"
         verbose_name = "笔记本"
         verbose_name_plural = "笔记本"
-        ordering = ["-created_at"]
-        unique_together = ["name", "user"]
+        ordering = ["position", "created_at"]
+        # 不使用 unique_together：软删除行仍留在表里，会让同名笔记本删除后无法重建；
+        # 唯一性改由 NotebookSerializer.validate_name 在未删除范围内校验。
 
     def __str__(self):
         return f"{self.name} ({self.user.username})"
@@ -38,6 +40,9 @@ class Note(models.Model):
     notebook = models.ForeignKey(Notebook, on_delete=models.CASCADE, related_name="notes", verbose_name="所属笔记本")
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="notes", verbose_name="用户")
     tags = models.JSONField(default=list, blank=True, verbose_name="标签")
+    is_pinned = models.BooleanField(default=False, db_index=True, verbose_name="是否置顶")
+    # 上次抽取知识点时的正文哈希；笔记内容改动后哈希不一致，下次出题会重新抽取
+    kp_content_hash = models.CharField(max_length=32, blank=True, default="", verbose_name="知识点内容哈希")
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="创建时间")
     updated_at = models.DateTimeField(auto_now=True, verbose_name="更新时间")
     is_deleted = models.BooleanField(default=False, db_index=True, verbose_name="是否已删除")
@@ -54,6 +59,23 @@ class Note(models.Model):
 
     def __str__(self):
         return self.title
+
+
+class NoteVersion(models.Model):
+    """笔记历史版本快照：保存修改前的内容，可回看与恢复。"""
+    note = models.ForeignKey(Note, on_delete=models.CASCADE, related_name="versions", verbose_name="笔记")
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, verbose_name="用户")
+    title = models.CharField(max_length=255, verbose_name="标题")
+    content_md = models.TextField(verbose_name="Markdown 内容")
+    content_plain = models.TextField(blank=True, verbose_name="纯文本内容")
+    tags = models.JSONField(default=list, blank=True, verbose_name="标签")
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name="快照时间")
+
+    class Meta:
+        db_table = "note_versions"
+        verbose_name = "笔记历史版本"
+        verbose_name_plural = "笔记历史版本"
+        ordering = ["-created_at"]
 
 
 class Quiz(models.Model):
@@ -73,6 +95,9 @@ class Quiz(models.Model):
     heartbeat_at = models.DateTimeField(null=True, blank=True, verbose_name="任务心跳时间")
     progress = models.JSONField(default=dict, blank=True, verbose_name="生成进度")
     question_types = models.JSONField(default=list, blank=True, verbose_name="题型配置")
+    question_type_plan = models.JSONField(default=list, blank=True, verbose_name="逐题题型安排")
+    is_practice = models.BooleanField(default=False, db_index=True, verbose_name="是否为临时练习卷")
+    adaptive_strategy = models.JSONField(default=dict, blank=True, verbose_name="自适应组卷策略留痕")
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="创建时间")
 
     class Meta:
@@ -125,6 +150,10 @@ class QuizAttempt(models.Model):
     total = models.IntegerField(default=5, verbose_name="总题数")
     correct_rate = models.FloatField(default=0.0, verbose_name="正确率")
     answers_detail = models.JSONField(default=list, verbose_name="答题详情")
+    breakdown = models.JSONField(default=dict, blank=True, verbose_name="分项统计")
+    mastery_changes = models.JSONField(default=list, blank=True, verbose_name="本次掌握度变化")
+    duration_seconds = models.IntegerField(default=0, verbose_name="答题用时(秒)")
+    idempotency_key = models.CharField(max_length=128, null=True, blank=True, verbose_name="提交幂等键")
     completed_at = models.DateTimeField(auto_now_add=True, verbose_name="完成时间")
 
     class Meta:
@@ -132,6 +161,12 @@ class QuizAttempt(models.Model):
         verbose_name = "答题记录"
         verbose_name_plural = "答题记录"
         ordering = ["-completed_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user", "quiz", "idempotency_key"],
+                name="uq_attempt_user_quiz_idem",
+            ),
+        ]
 
     def __str__(self):
         return f"{self.user.username} 的测验,得分:{self.score}/{self.total}"

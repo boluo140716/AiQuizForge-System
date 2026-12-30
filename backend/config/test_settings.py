@@ -39,11 +39,21 @@ PASSWORD_HASHERS = ['django.contrib.auth.hashers.MD5PasswordHasher']
 # 媒体文件写到临时目录
 MEDIA_ROOT = tempfile.mkdtemp(prefix='quizforge-test-media-')
 
-# 关闭限流，避免测试之间互相影响
+# 放宽限流，避免测试之间互相影响（保留全部 scope，勿用新 dict 覆盖）
 REST_FRAMEWORK = dict(REST_FRAMEWORK)
-REST_FRAMEWORK['DEFAULT_THROTTLE_RATES'] = {
+_throttle_rates = dict(REST_FRAMEWORK.get('DEFAULT_THROTTLE_RATES', {}))
+_throttle_rates.update({
     'generate_quiz': '1000/min',
-}
+    'adaptive_quiz': '1000/min',
+    'login': '1000/min',
+    'register': '1000/min',
+    'email_code': '1000/min',
+    'password_reset': '1000/min',
+    'change_password': '1000/min',
+    'token_refresh': '1000/min',
+    'stream_ticket': '1000/min',
+})
+REST_FRAMEWORK['DEFAULT_THROTTLE_RATES'] = _throttle_rates
 
 # 缩短看门狗阈值相关配置，便于测试
 QUIZ_STUCK_MINUTES = 10

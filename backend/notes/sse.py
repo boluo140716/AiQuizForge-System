@@ -3,9 +3,8 @@ import json
 import logging
 import time
 
+from django.core.cache import cache
 from django.http import HttpResponse, StreamingHttpResponse
-from rest_framework_simplejwt.exceptions import TokenError
-from rest_framework_simplejwt.tokens import AccessToken
 
 from notes.models import Quiz
 from notes.progress import PROGRESS_CHANNEL, get_progress, get_redis
@@ -14,16 +13,22 @@ logger = logging.getLogger(__name__)
 
 
 def quiz_progress_stream(request, quiz_id: int):
-    """GET /api/v1/quizzes/<quiz_id>/stream/?token=<access_token>
+    """GET /api/v1/quizzes/<quiz_id>/stream/?ticket=<one-time-ticket>
 
-    认证说明：浏览器的 EventSource 不能自定义请求头，所以 token 走 query 参数。
-    （生产环境可换成短期签名票据或 Cookie，避免 token 出现在 URL 日志里。）
+    认证说明：浏览器的 EventSource 不能自定义请求头，改为先用
+    POST /api/v1/quizzes/<quiz_id>/stream-ticket/ 换取一次性短时票据，
+    URL 中不再出现 JWT，票据使用后即作废。
     """
-    token = request.GET.get("token", "")
-    try:
-        access = AccessToken(token)
-        user_id = access["user_id"]
-    except TokenError:
+    ticket = request.GET.get("ticket", "")
+    if not ticket:
+        return HttpResponse(status=401)
+    key = f"sse:ticket:{ticket}"
+    payload = cache.get(key)
+    cache.delete(key)
+    if not isinstance(payload, dict) or str(payload.get("quiz_id")) != str(quiz_id):
+        return HttpResponse(status=401)
+    user_id = payload.get("user_id")
+    if not user_id:
         return HttpResponse(status=401)
 
     try:

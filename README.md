@@ -72,7 +72,8 @@ Most AI quiz tools stop at “generate questions”. AiQuizForge closes the lear
 - **Reliable async generation** — Celery + Redis, idempotency keys, exponential backoff with jitter, DLQ (`failed_task`), stuck-task watchdog, SSE progress.
 - **Shared state** — Redis-backed cache and rate limiting, so shared state does not depend on local process memory.
 - **Observability** — `/health/`, Prometheus `/metrics/`, optional Prometheus + Grafana stack.
-- **Tests** — 59 Django tests, AI-side chunking/quality/question-type tests, query-count regression tests; 3 mechanism-level fault-injection checks passed.
+- **Tests** — 197 Django tests, AI-side chunking/quality/question-type tests, query-count regression tests; 3 mechanism-level fault-injection checks passed.
+- **Auth security** — login failure lockout, endpoint throttling, refresh token in an httpOnly cookie with rotation/blacklisting, immediate token revocation on logout/password change/reset, email verification codes for registration and password reset, one-time SSE tickets.
 
 ## Architecture
 
@@ -102,11 +103,17 @@ flowchart LR
 git clone https://github.com/boluo140716/AiQuizForge-System.git
 cd AiQuizForge-System
 
-# 1. Configure the AI service
+# 1. Configure secrets (root .env is gitignored)
+cp .env.example .env
+# edit .env: set SECRET_KEY, DB_PASSWORD, REDIS_PASSWORD, AI_SERVICE_TOKEN
+# for an existing data volume keep DB_PASSWORD=root / REDIS_PASSWORD=123456
+
+# 2. Configure the AI service
 cp ai_service/.env.example ai_service/.env
 # edit ai_service/.env and set LLM_API_KEY, LLM_BASE_URL, LLM_MODEL
+# INTERNAL_TOKEN must match AI_SERVICE_TOKEN in the root .env
 
-# 2. Start everything
+# 3. Start everything
 docker compose up -d --build
 ```
 
@@ -124,13 +131,21 @@ Then sign in with **`demo` / `demo12345`**.
 
 | Variable | Where | Description |
 |---|---|---|
+| `SECRET_KEY` | root `.env` | Django signing key, use a long random string |
+| `DB_PASSWORD` / `REDIS_PASSWORD` | root `.env` | Database and Redis passwords |
+| `AI_SERVICE_TOKEN` | root `.env` | Internal token used by the backend to call the AI service |
+| `DEBUG` / `ALLOWED_HOSTS` | root `.env` | Default `false` / `localhost,127.0.0.1,backend`; add your host/IP when needed |
+| `AUTH_COOKIE_SECURE` | root `.env` | Set `true` when serving over HTTPS |
+| `EMAIL_*` / `DEFAULT_FROM_EMAIL` | root `.env` | Default is the console backend (codes appear in `docker compose logs -f backend`); switch to SMTP for real delivery |
 | `LLM_API_KEY` | `ai_service/.env` | API key for an OpenAI-compatible provider |
 | `LLM_BASE_URL` | `ai_service/.env` | e.g. `https://api.deepseek.com/v1` |
 | `LLM_MODEL` | `ai_service/.env` | e.g. `deepseek-chat` |
 | `USE_MOCK` | `ai_service/.env` | `true` to skip LLM calls during development |
-| `INTERNAL_TOKEN` | `ai_service/.env` | Must match `AI_SERVICE_TOKEN` in `docker-compose.yml` |
+| `INTERNAL_TOKEN` | `ai_service/.env` | Must match `AI_SERVICE_TOKEN` in the root `.env` |
 
-> **Security:** the default database/Redis passwords and internal token in `docker-compose.yml` are for local development. Change them before exposing the service publicly.
+> **Security:** secrets live only in the gitignored root `.env`; `docker-compose.yml` contains no hardcoded passwords or keys. Change all `.env.example` placeholders before public deployment, enable HTTPS and set `AUTH_COOKIE_SECURE=true`.
+
+> **Account security:** registration requires an email verification code (visible in `docker compose logs -f backend` by default); login is locked for 15 minutes after 5 consecutive failures; refresh tokens are stored in an httpOnly cookie and rotated on every refresh; logout, password change and password reset revoke old tokens immediately.
 
 ## Testing
 

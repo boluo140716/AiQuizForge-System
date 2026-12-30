@@ -7,10 +7,14 @@ from decouple import config
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 
-SECRET_KEY = config('SECRET_KEY', default='change-me-in-production-!@#$%')
+SECRET_KEY = config('SECRET_KEY')  # 必须由环境变量或 .env 提供，不设默认值
 
-DEBUG = True
-ALLOWED_HOSTS = []
+DEBUG = config('DEBUG', default=False, cast=bool)
+ALLOWED_HOSTS = config(
+    'ALLOWED_HOSTS',
+    default='localhost,127.0.0.1',
+    cast=lambda v: [h.strip() for h in v.split(',') if h.strip()],
+)
 
 # ===== 应用注册 =====
 INSTALLED_APPS = [
@@ -24,6 +28,7 @@ INSTALLED_APPS = [
     'corsheaders',
     'rest_framework',
     'rest_framework_simplejwt',
+    'rest_framework_simplejwt.token_blacklist',
     'django_filters',
     # 本地应用
     'users',
@@ -68,7 +73,7 @@ DATABASES = {
         'ENGINE': 'django.db.backends.mysql',
         'NAME': config('DB_NAME', default='quizforge_db'),
         'USER': config('DB_USER', default='root'),
-        'PASSWORD': config('DB_PASSWORD', default='password'),
+        'PASSWORD': config('DB_PASSWORD'),  # 必须由环境变量或 .env 提供
         'HOST': config('DB_HOST', default='127.0.0.1'),
         'PORT': config('DB_PORT', default='3306'),
     }
@@ -118,8 +123,7 @@ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 # ===== REST Framework 配置 =====
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': (
-        'rest_framework_simplejwt.authentication.JWTAuthentication',
-        'rest_framework.authentication.SessionAuthentication',
+        'users.authentication.VersionedJWTAuthentication',
     ),
     'DEFAULT_PERMISSION_CLASSES': (
         'rest_framework.permissions.IsAuthenticated',
@@ -134,21 +138,50 @@ REST_FRAMEWORK = {
     'DEFAULT_THROTTLE_CLASSES': [],
     'DEFAULT_THROTTLE_RATES': {
         'generate_quiz': '5/min',  # 每分钟最多生成5个测验
+        'adaptive_quiz': '10/min',  # 自适应练习组卷单独限流
+        'login': '10/min',
+        'register': '5/min',
+        'email_code': '10/min',
+        'password_reset': '10/min',
+        'change_password': '10/min',
+        'token_refresh': '120/min',
+        'stream_ticket': '120/min',
     },
 }
 
 # ===== JWT 配置 =====
 SIMPLE_JWT = {
-    'ACCESS_TOKEN_LIFETIME': timedelta(minutes=180),
-    'REFRESH_TOKEN_LIFETIME': timedelta(days=1),
+    'ACCESS_TOKEN_LIFETIME': timedelta(minutes=30),
+    'REFRESH_TOKEN_LIFETIME': timedelta(days=7),
+    'ROTATE_REFRESH_TOKENS': True,       # 每次刷新轮换 refresh
+    'BLACKLIST_AFTER_ROTATION': True,    # 旧 refresh 立即拉黑
     'AUTH_HEADER_TYPES': ('Bearer',),
 }
 
-# ===== CORS 跨域配置 =====
-CORS_ALLOWED_ORIGINS = [
-    'http://localhost:3000',
-    'http://127.0.0.1:3000',
-]
+# ===== 认证 Cookie / 邮箱验证配置 =====
+AUTH_REFRESH_COOKIE = 'qf_refresh'
+AUTH_REFRESH_COOKIE_PATH = '/api/v1/auth/'
+# 部署在 HTTPS 时请通过环境变量设为 true
+AUTH_COOKIE_SECURE = config('AUTH_COOKIE_SECURE', default=False, cast=bool)
+
+EMAIL_BACKEND = config(
+    'EMAIL_BACKEND', default='django.core.mail.backends.console.EmailBackend'
+)
+EMAIL_HOST = config('EMAIL_HOST', default='')
+EMAIL_PORT = config('EMAIL_PORT', default=587, cast=int)
+EMAIL_USE_TLS = config('EMAIL_USE_TLS', default=True, cast=bool)
+EMAIL_USE_SSL = config('EMAIL_USE_SSL', default=False, cast=bool)  # 465 端口 SSL（如 163/QQ 邮箱）时设为 true，同时 EMAIL_USE_TLS=false
+EMAIL_TIMEOUT = config('EMAIL_TIMEOUT', default=10, cast=int)
+EMAIL_HOST_USER = config('EMAIL_HOST_USER', default='')
+EMAIL_HOST_PASSWORD = config('EMAIL_HOST_PASSWORD', default='')
+DEFAULT_FROM_EMAIL = config('DEFAULT_FROM_EMAIL', default='QuizForge <no-reply@quizforge.local>')
+
+# ===== CORS 跨域配置（前端经 Nginx 同源代理，一般只在本地开发直连时需要）=====
+CORS_ALLOWED_ORIGINS = config(
+    'CORS_ALLOWED_ORIGINS',
+    default='http://localhost:3000,http://127.0.0.1:3000',
+    cast=lambda v: [o.strip() for o in v.split(',') if o.strip()],
+)
 CORS_ALLOW_CREDENTIALS = True
 
 
@@ -182,4 +215,4 @@ CELERY_BEAT_SCHEDULE = {
 
 # ===== AI 服务配置 =====
 AI_SERVICE_URL = config('AI_SERVICE_URL', default='http://127.0.0.1:8001')
-AI_SERVICE_TOKEN = config('AI_SERVICE_TOKEN', default='quizforge-internal-secret-token-2026')
+AI_SERVICE_TOKEN = config('AI_SERVICE_TOKEN')  # 必须由环境变量或 .env 提供，不设默认值

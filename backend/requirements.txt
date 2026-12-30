@@ -3,6 +3,7 @@ djangorestframework==3.14.0
 djangorestframework-simplejwt==5.3.1
 redis==5.0.1
 celery==5.3.6
+kombu==5.3.7  # 新版 kombu 要求 redis>=6.1，与 redis==5.0.1 不兼容，必须锁定
 python-decouple==3.8
 markdown==3.5.1
 mysqlclient==2.2.8

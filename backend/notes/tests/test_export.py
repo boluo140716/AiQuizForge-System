@@ -37,9 +37,9 @@ class ExportLearningDataTests(BaseAPITestCase):
         r = self.client.get('/api/v1/learning/export/')
         self.assertEqual(r.status_code, 200)
         self.assertIn('attachment', r['Content-Disposition'])
-        data = json.loads(r.content.decode('utf-8'))
+        data = json.loads(b''.join(r.streaming_content).decode('utf-8'))
 
-        self.assertEqual(data['export_version'], 1)
+        self.assertEqual(data['export_version'], 3)
         self.assertEqual(len(data['notebooks']), 1)
         self.assertEqual(len(data['notes']), 1)
         self.assertEqual(data['notes'][0]['title'], '导出笔记')
@@ -59,6 +59,6 @@ class ExportLearningDataTests(BaseAPITestCase):
         self.note.save(update_fields=['is_deleted', 'deleted_at'])
 
         r = self.client.get('/api/v1/learning/export/')
-        data = json.loads(r.content.decode('utf-8'))
+        data = json.loads(b''.join(r.streaming_content).decode('utf-8'))
         self.assertEqual(len(data['notes']), 0)
         self.assertEqual(len(data['quizzes']), 0)
